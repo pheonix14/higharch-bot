@@ -13,5 +13,5 @@ A Discord progress tracker, GitHub commit ranker, and real-time project publishe
 pip install -r requirements.txt
 cp .env.example .env
 # Add your DISCORD_TOKEN (and optional GITHUB_TOKEN) to .env
-python3 bot.py
+python3 high.py
 ```

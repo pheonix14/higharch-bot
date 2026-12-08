@@ -4,8 +4,9 @@ import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from db import Database
-from github_tracker import GitHubTracker
+from archy import Database
+from github import GitHubTracker
+from gitlab import GitLabTracker
 
 load_dotenv()
 
@@ -21,10 +22,11 @@ class HigharchBot(commands.Bot):
 
         self.db = Database(os.getenv("DB_PATH", "higharch.db"))
         self.github = GitHubTracker(os.getenv("GITHUB_TOKEN"))
+        self.gitlab = GitLabTracker(os.getenv("GITLAB_TOKEN"))
 
     async def setup_hook(self) -> None:
         await self.db.init()
-        for ext in ("cogs.registration", "cogs.projects", "cogs.leaderboard"):
+        for ext in ("seats.codegen", "seats.task", "seats.stargazer"):
             await self.load_extension(ext)
         await self.tree.sync()
 
