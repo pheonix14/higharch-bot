@@ -1,6 +1,11 @@
 import discord
 
 try:
+    import card
+except ImportError:
+    card = None
+
+try:
     import db
 except ImportError:
     db = None
@@ -103,6 +108,21 @@ def build_profile_card_embed(discord_user, bot_mention: str = "@bot", is_self: b
     return None, embed
 
 
+async def build_profile_card_payload(
+    discord_user, bot_mention: str = "@bot", is_self: bool = True
+) -> tuple[str | None, discord.Embed | None, discord.File | None]:
+    user, err = _get_user_or_error(discord_user.id, bot_mention=bot_mention, is_self=is_self)
+    if err:
+        return err, None, None
+
+    if card is not None:
+        buf = await card.render_profile_card(discord_user, user)
+        return None, None, discord.File(buf, filename="profile_card.png")
+
+    _, embed = build_profile_card_embed(discord_user, bot_mention=bot_mention, is_self=is_self)
+    return None, embed, None
+
+
 def build_rank_text(target_id: str | int, bot_mention: str = "@bot") -> str:
     user, err = _get_user_or_error(target_id, bot_mention=bot_mention)
     if err:
@@ -137,6 +157,21 @@ def build_leaderboard_embed(limit: int = 10) -> tuple[str | None, discord.Embed 
     return None, embed
 
 
+async def build_profile_card_payload(
+    discord_user, bot_mention: str = "@bot", is_self: bool = True
+) -> tuple[str | None, discord.Embed | None, discord.File | None]:
+    user, err = _get_user_or_error(discord_user.id, bot_mention=bot_mention, is_self=is_self)
+    if err:
+        return err, None, None
+
+    if card is not None:
+        buf = await card.render_profile_card(discord_user, user)
+        return None, None, discord.File(buf, filename="profile_card.png")
+
+    _, embed = build_profile_card_embed(discord_user, bot_mention=bot_mention, is_self=is_self)
+    return None, embed, None
+
+
 def build_posts_text(target_id: str | int, bot_mention: str = "@bot", limit: int = 5) -> str:
     user, err = _get_user_or_error(target_id, bot_mention=bot_mention)
     if err:
@@ -167,11 +202,14 @@ async def handle_progress(message, bot_mention: str = "@bot") -> None:
 
 
 async def handle_profile_card(message, bot_mention: str = "@bot") -> None:
-    err, embed = build_profile_card_embed(message.author, bot_mention=bot_mention)
+    err, embed, file = await build_profile_card_payload(message.author, bot_mention=bot_mention)
     if err:
         await message.reply(err)
         return
-    await message.reply(embed=embed)
+    if file is not None:
+        await message.reply(file=file)
+    else:
+        await message.reply(embed=embed)
 
 
 async def handle_rank(message, bot_mention: str = "@bot") -> None:

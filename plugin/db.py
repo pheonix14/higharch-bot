@@ -8,7 +8,7 @@ DB_PATH = Path(__file__).resolve().parent.parent / "data.db"
 
 @contextmanager
 def _connect():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
     try:
         yield conn
@@ -33,6 +33,9 @@ def init_db() -> None:
                 nickname TEXT NOT NULL DEFAULT '',
                 updates_muted INTEGER NOT NULL DEFAULT 0,
                 dm_mode INTEGER NOT NULL DEFAULT 0,
+                card_bg TEXT NOT NULL DEFAULT 'ink',
+                card_color TEXT NOT NULL DEFAULT '#360087',
+                card_code_color TEXT NOT NULL DEFAULT '#111111',
                 xp INTEGER NOT NULL DEFAULT 0,
                 posts_count INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
@@ -47,6 +50,12 @@ def init_db() -> None:
             conn.execute("ALTER TABLE users ADD COLUMN updates_muted INTEGER NOT NULL DEFAULT 0")
         if "dm_mode" not in user_cols:
             conn.execute("ALTER TABLE users ADD COLUMN dm_mode INTEGER NOT NULL DEFAULT 0")
+        if "card_bg" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN card_bg TEXT NOT NULL DEFAULT 'ink'")
+        if "card_color" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN card_color TEXT NOT NULL DEFAULT '#360087'")
+        if "card_code_color" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN card_code_color TEXT NOT NULL DEFAULT '#111111'")
 
         conn.execute(
             """
@@ -127,6 +136,33 @@ def set_dm_mode(discord_id: str, dm_enabled: bool) -> None:
 def get_display_name(user: dict) -> str:
     nick = (user.get("nickname") or "").strip()
     return nick if nick else user["name"]
+
+
+def set_card_prefs(
+    discord_id: str,
+    bg: str | None = None,
+    color: str | None = None,
+    code_color: str | None = None,
+) -> None:
+    updates = []
+    params = []
+    if bg is not None:
+        updates.append("card_bg = ?")
+        params.append(bg)
+    if color is not None:
+        updates.append("card_color = ?")
+        params.append(color)
+    if code_color is not None:
+        updates.append("card_code_color = ?")
+        params.append(code_color)
+    if not updates:
+        return
+    params.append(str(discord_id))
+    with _connect() as conn:
+        conn.execute(
+            f"UPDATE users SET {', '.join(updates)} WHERE discord_id = ?",
+            tuple(params),
+        )
 
 
 def record_post(

@@ -16,6 +16,7 @@ Plug-and-play Discord bot and modular plugin runner built with `discord.py`.
   - `register.py` - Interactive registration (`Name`, `College`, `Course`) and Unique ID (`HA-XXXX`) generation.
   - `tracker.py` - Validates and tracks submissions (`id`, `title`, `description` > 60 characters, optional attachments).
   - `profile.py` - Handles `profile`, `status`, `progress`, `profile card`, `rank`, `leaderboard`, and `posts`.
+  - `card.py` - Renders PNG profile cards with selectable backgrounds (`assets/cards/`) and handles `pcc` customization.
   - `commands.py` - Routes `@bot` mention commands, `invite`, and `help`.
   - `slash.py` - Registers and handles `/` Discord slash commands.
   - `dc.py` - Discord client runner with slash-command sync and privileged-intent fallback.
@@ -33,6 +34,7 @@ Use `/` slash commands or tag the bot before a command (for example `/register` 
 - `/status` | `@bot status` - View your account and last post status
 - `/progress` | `@bot progress` - View your tracked posts, XP, and level
 - `/profile_card` | `@bot profile card` - View your visual profile card
+- `/pcc` | `@bot pcc` - Customize profile card background (`1` Halftone / `2` Ink Wash) and colors
 - `/rank` | `@bot rank` - View your leaderboard rank
 - `/leaderboard` | `@bot leaderboard` - View the top users leaderboard
 - `/nickname <name>` | `@bot nickname <name>` - Set your nickname (or `clear`)
@@ -40,6 +42,7 @@ Use `/` slash commands or tag the bot before a command (for example `/register` 
 - `/unmute` | `@bot unmute` - Unmute updates
 - `/dm <enabled>` | `@bot dm on` / `dm off` - Wire updates to your DMs or server channel
 - `/settings` | `@bot settings` - View your nickname, mute, and DM settings
+- `/ping` | `@bot ping` - Check bot responsiveness and latency
 - `/invite` | `@bot invite` - Get the bot invite link (with `applications.commands` scope)
 - `/help` | `@bot help` - Show all commands and submission format
 

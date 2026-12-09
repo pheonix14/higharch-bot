@@ -2,9 +2,19 @@ import discord
 from discord import app_commands
 
 try:
+    import card
+except ImportError:
+    card = None
+
+try:
     import commands as cmd_mgr
 except ImportError:
     cmd_mgr = None
+
+try:
+    import db
+except ImportError:
+    db = None
 
 try:
     import msg as msg_mgr
@@ -77,16 +87,95 @@ def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.Co
         if profile is None:
             await interaction.response.send_message("`profile` plugin is unavailable.", ephemeral=True)
             return
+        await interaction.response.defer()
         target = member or interaction.user
-        err, embed = profile.build_profile_card_embed(
+        err, embed, file = await profile.build_profile_card_payload(
             target,
             bot_mention=_bot_tag(client),
             is_self=(target.id == interaction.user.id),
         )
         if err:
-            await interaction.response.send_message(err, ephemeral=True)
+            await interaction.followup.send(err, ephemeral=True)
             return
-        await interaction.response.send_message(embed=embed)
+        if file is not None:
+            await interaction.followup.send(file=file)
+        else:
+            await interaction.followup.send(embed=embed)
+
+    @tree.command(name="pcc", description="Customize your profile card background and colors")
+    @app_commands.describe(
+        background="Choose card background",
+        color="Name pill color (purple, blue, crimson, emerald, dark, or #HEX)",
+        code_color="Unique ID text color (#HEX)",
+    )
+    @app_commands.choices(
+        background=[
+            app_commands.Choice(name="1 - Halftone Dots", value="halftone"),
+            app_commands.Choice(name="2 - Ink Wash", value="ink"),
+        ]
+    )
+    async def slash_pcc(
+        interaction: discord.Interaction,
+        background: app_commands.Choice[str] | None = None,
+        color: str | None = None,
+        code_color: str | None = None,
+    ):
+        if card is None or db is None:
+            await interaction.response.send_message("Card customization plugin is unavailable.", ephemeral=True)
+            return
+
+        user = db.get_user(str(interaction.user.id))
+        if not user:
+            await interaction.response.send_message(
+                f"You are not registered yet. Use `/register` or {_bot_tag(client)} `register` first.",
+                ephemeral=True,
+            )
+            return
+
+        if background is None and color is None and code_color is None:
+            bg_label = card.CARD_BACKGROUNDS.get(user.get("card_bg", "ink"), ("Ink Wash", ""))[0]
+            await interaction.response.send_message(
+                f"**Profile Card Customizer (`pcc`)**\n"
+                f"- **Current Background:** {bg_label}\n"
+                f"- **Current Pill Color:** `{user.get('card_color', '#360087')}`\n"
+                f"- **ID Text Color:** `{user.get('card_code_color', '#111111')}`",
+                view=card.PCCView(interaction.user.id),
+                ephemeral=True,
+            )
+            return
+
+        new_bg = background.value if background is not None else None
+        new_color = None
+        new_code_color = None
+        if color is not None:
+            new_color = card.resolve_color(color)
+            if not new_color:
+                await interaction.response.send_message(
+                    "Invalid color. Use purple, blue, crimson, emerald, dark, or `#RRGGBB`.",
+                    ephemeral=True,
+                )
+                return
+        if code_color is not None:
+            new_code_color = card.resolve_color(code_color)
+            if not new_code_color:
+                await interaction.response.send_message(
+                    "Invalid code_color. Use a preset name or `#RRGGBB`.",
+                    ephemeral=True,
+                )
+                return
+
+        await interaction.response.defer(ephemeral=True)
+        db.set_card_prefs(str(interaction.user.id), bg=new_bg, color=new_color, code_color=new_code_color)
+        updated = db.get_user(str(interaction.user.id))
+        buf = await card.render_profile_card(interaction.user, updated)
+        await interaction.followup.send(
+            content=(
+                f"Updated card: background `{card.CARD_BACKGROUNDS.get(updated.get('card_bg', 'ink'), ('Ink Wash', ''))[0]}` "
+                f"| pill `{updated.get('card_color', '#360087')}` | ID text `{updated.get('card_code_color', '#111111')}`"
+            ),
+            file=discord.File(buf, filename="profile_card.png"),
+            ephemeral=True,
+        )
 
     @tree.command(name="rank", description="View your leaderboard rank")
     async def slash_rank(interaction: discord.Interaction):
@@ -183,6 +272,11 @@ def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.Co
             ephemeral=True,
         )
 
+    @tree.command(name="ping", description="Check bot responsiveness and latency")
+    async def slash_ping(interaction: discord.Interaction):
+        text = cmd_mgr.build_ping_text(client) if cmd_mgr else "Pong!"
+        await interaction.response.send_message(text)
+
     @tree.command(name="invite", description="Get the bot invite link")
     async def slash_invite(interaction: discord.Interaction):
         if cmd_mgr is None:
@@ -195,7 +289,8 @@ def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.Co
         if cmd_mgr is None:
             await interaction.response.send_message("`commands` plugin is unavailable.", ephemeral=True)
             return
-        await interaction.response.send_message(embed=cmd_mgr.build_help_embed(_bot_tag(client)))
+        embed, view = cmd_mgr.build_help_payload(_bot_tag(client), author_id=interaction.user.id)
+        await interaction.response.send_message(embed=embed, view=view)
 
     @tree.error
     async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
