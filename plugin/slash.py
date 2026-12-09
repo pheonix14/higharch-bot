@@ -211,6 +211,20 @@ def _register_tracking_commands(tree: app_commands.CommandTree, client: discord.
         if await _require_plugin(interaction, profile, "profile"):
             await interaction.response.send_message(profile.build_posts_text(interaction.user.id, _bot_tag(client)))
 
+    @tree.command(name="projects", description="Show list of tracked projects")
+    @app_commands.describe(member="Optional member to filter projects by")
+    async def slash_projects(interaction: discord.Interaction, member: discord.Member | None = None):
+        if not await _require_plugin(interaction, profile, "profile"):
+            return
+        err, embed = profile.build_projects_embed(
+            guild_id=interaction.guild_id,
+            member=member,
+        )
+        if err:
+            await interaction.response.send_message(err, ephemeral=True)
+            return
+        await interaction.response.send_message(embed=embed)
+
     @tree.command(name="post", description="Submit a tracked post (requires description > 60 characters)")
     @app_commands.describe(
         title="Post title",

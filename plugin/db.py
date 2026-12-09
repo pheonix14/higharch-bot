@@ -285,6 +285,37 @@ def get_user_posts(discord_id: str, limit: int = 5) -> list[dict]:
         return [dict(r) for r in rows]
 
 
+def get_projects(
+    guild_id: str | None = None,
+    discord_id: str | None = None,
+    limit: int = 10,
+) -> list[dict]:
+    clauses: list[str] = []
+    params: list[object] = []
+    if guild_id:
+        clauses.append("p.guild_id = ?")
+        params.append(str(guild_id))
+    if discord_id:
+        clauses.append("p.discord_id = ?")
+        params.append(str(discord_id))
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(int(limit))
+    with _connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT p.*, COALESCE(NULLIF(TRIM(u.nickname), ''), u.name, p.unique_id) AS display_name
+            FROM posts p
+            LEFT JOIN users u ON p.discord_id = u.discord_id
+            {where_sql}
+            ORDER BY p.id DESC
+            LIMIT ?
+            """,
+            tuple(params),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def get_guild_settings(guild_id: str) -> dict:
     with _connect() as conn:
         row = conn.execute("SELECT * FROM guild_settings WHERE guild_id = ?", (str(guild_id),)).fetchone()

@@ -111,6 +111,7 @@ def build_help_pages(tag: str = "@bot") -> list[discord.Embed]:
             "Bot Guide - Tracking & Leaderboard",
             f"- `/post` - Submit tracked post (description > 60 chars)\n"
             f"- `/posts` | {tag} `posts` - View your recent tracked posts\n"
+            f"- `/projects` | {tag} `projects` - List tracked projects\n"
             f"- `/rank` | {tag} `rank` - View your leaderboard rank\n"
             f"- `/leaderboard` | {tag} `leaderboard` - Top users leaderboard",
         ),
@@ -283,6 +284,7 @@ def _profile_handlers() -> dict[str, object]:
         "rank": profile.handle_rank,
         "leaderboard": profile.handle_leaderboard,
         "posts": profile.handle_posts,
+        "projects": profile.handle_projects,
     }
 
 
@@ -291,8 +293,8 @@ def _is_recognized_mention(cmd: str) -> bool:
         _is_admin_command(cmd)
         or cmd in _MSG_BOOL_FLAGS
         or cmd in ("register", "settings", "nickname", "set nickname", "pcc", "ping", "invite", "help", "")
-        or cmd in ("profile card", "pc", "profile", "p", "status", "progress", "pr", "rank", "leaderboard", "posts")
-        or cmd.startswith(("nickname ", "set nickname ", "pcc "))
+        or cmd in ("profile card", "pc", "profile", "p", "status", "progress", "pr", "rank", "leaderboard", "posts", "projects")
+        or cmd.startswith(("nickname ", "set nickname ", "pcc ", "projects "))
     )
 
 
@@ -322,6 +324,16 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
             await message.reply("`register` plugin is currently disabled.")
             return
         await register.handle_register(bot, message, logger=logger)
+        return
+
+    if cmd == "projects" or cmd.startswith("projects "):
+        if profile is None:
+            await message.reply("`profile` plugin is currently disabled.")
+            return
+        bot_id = getattr(getattr(bot, "user", None), "id", None)
+        other_mentions = [m for m in getattr(message, "mentions", []) or [] if getattr(m, "id", None) != bot_id]
+        target_member = other_mentions[0] if other_mentions else None
+        await profile.handle_projects(message, bot_mention=tag, target_member=target_member)
         return
 
     if cmd in ("profile card", "pc", "profile", "p", "status", "progress", "pr", "rank", "leaderboard", "posts"):

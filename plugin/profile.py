@@ -1,3 +1,5 @@
+"""Profile, status, progress, leaderboard, posts, and projects views."""
+
 import discord
 
 from _utils import is_set as _is_set
@@ -7,6 +9,12 @@ card = optional_import("card")
 db = optional_import("db")
 
 
+def _require_user(discord_id: str) -> dict | None:
+    if db is None:
+        return None
+    return db.get_user(discord_id)
+
+
 def _display_name(user: dict) -> str:
     if db is not None and hasattr(db, "get_display_name"):
         return db.get_display_name(user)
@@ -14,7 +22,11 @@ def _display_name(user: dict) -> str:
     return nick if nick else user["name"]
 
 
-def _get_user_or_error(target_id: str | int, bot_mention: str = "@bot", is_self: bool = True) -> tuple[dict | None, str | None]:
+def _get_user_or_error(
+    target_id: str | int,
+    bot_mention: str = "@bot",
+    is_self: bool = True,
+) -> tuple[dict | None, str | None]:
     if db is None:
         return None, "Storage plugin (`db.py`) is unavailable."
     user = db.get_user(str(target_id))
@@ -78,17 +90,18 @@ def build_progress_text(target_id: str | int, bot_mention: str = "@bot") -> str:
     )
 
 
-def build_profile_card_embed(discord_user, bot_mention: str = "@bot", is_self: bool = True) -> tuple[str | None, discord.Embed | None]:
+def build_profile_card_embed(
+    discord_user,
+    bot_mention: str = "@bot",
+    is_self: bool = True,
+) -> tuple[str | None, discord.Embed | None]:
     user, err = _get_user_or_error(discord_user.id, bot_mention=bot_mention, is_self=is_self)
     if err:
         return err, None
 
     rank, total = db.get_rank(str(discord_user.id))
     nick = (user.get("nickname") or "").strip()
-    embed = discord.Embed(
-        title=f"{_display_name(user)} - Profile Card",
-        color=discord.Color.blurple(),
-    )
+    embed = discord.Embed(title=f"{_display_name(user)} - Profile Card", color=discord.Color.blurple())
     if getattr(discord_user, "display_avatar", None):
         embed.set_thumbnail(url=discord_user.display_avatar.url)
     embed.add_field(name="Unique ID", value=f"`{user['unique_id']}`", inline=True)
@@ -112,7 +125,9 @@ def build_profile_card_embed(discord_user, bot_mention: str = "@bot", is_self: b
 
 
 async def build_profile_card_payload(
-    discord_user, bot_mention: str = "@bot", is_self: bool = True
+    discord_user,
+    bot_mention: str = "@bot",
+    is_self: bool = True,
 ) -> tuple[str | None, discord.Embed | None, discord.File | None]:
     user, err = _get_user_or_error(discord_user.id, bot_mention=bot_mention, is_self=is_self)
     if err:
@@ -146,33 +161,16 @@ def build_leaderboard_embed(limit: int = 10) -> tuple[str | None, discord.Embed 
     if not rows:
         return "No registered users yet.", None
 
-    lines = []
-    for idx, row in enumerate(rows, start=1):
-        lines.append(
-            f"**#{idx}** {_display_name(row)} (`{row['unique_id']}`) - "
-            f"{row['xp']} XP | {row['posts_count']} posts"
-        )
+    lines = [
+        f"**#{idx}** {_display_name(row)} (`{row['unique_id']}`) - {row['xp']} XP | {row['posts_count']} posts"
+        for idx, row in enumerate(rows, start=1)
+    ]
     embed = discord.Embed(
         title=f"Leaderboard (Top {len(rows)})",
         description="\n".join(lines),
         color=discord.Color.blurple(),
     )
     return None, embed
-
-
-async def build_profile_card_payload(
-    discord_user, bot_mention: str = "@bot", is_self: bool = True
-) -> tuple[str | None, discord.Embed | None, discord.File | None]:
-    user, err = _get_user_or_error(discord_user.id, bot_mention=bot_mention, is_self=is_self)
-    if err:
-        return err, None, None
-
-    if card is not None:
-        buf = await card.render_profile_card(discord_user, user)
-        return None, None, discord.File(buf, filename="profile_card.png")
-
-    _, embed = build_profile_card_embed(discord_user, bot_mention=bot_mention, is_self=is_self)
-    return None, embed, None
 
 
 def build_posts_text(target_id: str | int, bot_mention: str = "@bot", limit: int = 5) -> str:
@@ -191,6 +189,48 @@ def build_posts_text(target_id: str | int, bot_mention: str = "@bot", limit: int
         status = "Verified" if p.get("verified") else "Pending"
         lines.append(f"- **{title}** [{status}]{att} ({p['created_at'][:10]})")
     return "\n".join(lines)
+
+
+def build_projects_embed(
+    guild_id: str | int | None = None,
+    member=None,
+    limit: int = 10,
+) -> tuple[str | None, discord.Embed | None]:
+    if db is None:
+        return "Storage plugin (`db.py`) is unavailable.", None
+
+    target_id = str(member.id) if member is not None else None
+    rows = db.get_projects(
+        guild_id=str(guild_id) if guild_id is not None else None,
+        discord_id=target_id,
+        limit=limit,
+    )
+    if not rows:
+        scope = "for that member " if member is not None else ""
+        return f"No tracked projects found {scope}yet.".strip(), None
+
+    lines = []
+    for idx, row in enumerate(rows, start=1):
+        title = row.get("title") or "(Untitled)"
+        author = row.get("display_name") or row["unique_id"]
+        status = "Verified" if row.get("verified") else "Pending"
+        date_str = (row.get("created_at") or "")[:10]
+        snippet = " ".join((row.get("content") or "").split())
+        if len(snippet) > 70:
+            snippet = snippet[:67] + "..."
+        lines.append(
+            f"**{idx}. {title}** [{status}] - {author} (`{row['unique_id']}`) ({date_str})\n"
+            f"   {snippet}"
+        )
+
+    header = "Projects"
+    if member is not None:
+        user = db.get_user(str(member.id))
+        label = _display_name(user) if user else getattr(member, "display_name", str(member.id))
+        header = f"Projects by {label}"
+
+    embed = discord.Embed(title=header, description="\n".join(lines), color=discord.Color.blurple())
+    return None, embed
 
 
 async def handle_profile(message, bot_mention: str = "@bot") -> None:
@@ -232,7 +272,19 @@ async def handle_posts(message, bot_mention: str = "@bot") -> None:
     await message.reply(build_posts_text(message.author.id, bot_mention=bot_mention))
 
 
+async def handle_projects(message, bot_mention: str = "@bot", target_member=None) -> None:
+    guild = getattr(message, "guild", None)
+    err, embed = build_projects_embed(
+        guild_id=guild.id if guild is not None else None,
+        member=target_member,
+    )
+    if err:
+        await message.reply(err)
+        return
+    await message.reply(embed=embed)
+
+
 def run(logger=None) -> None:
-    """Entry point for profile, status, rank & profile card plugin."""
+    """Entry point for profile, status, rank & card generator plugin."""
     log = logger.working if logger and hasattr(logger, "working") else print
     log("profile: profile, status, rank & card generator ready")

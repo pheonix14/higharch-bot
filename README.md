@@ -30,6 +30,7 @@ Use `/` slash commands or tag the bot before a command (for example `/register` 
 - `/register` | `@bot register` - Register with Name, College, and Course to get a Unique ID
 - `/post` - Submit a tracked post (`title`, `description` > 60 chars, optional `unique_id` and `attachment`)
 - `/posts` | `@bot posts` - View your recent tracked posts
+- `/projects` | `@bot projects [@member]` - Show list of tracked projects
 - `/p` | `/profile` | `@bot p` | `@bot profile` - View your profile (or another member via `/profile member`)
 - `/status` | `@bot status` - View your account and last post status
 - `/pr` | `/progress` | `@bot pr` | `@bot progress` - View your tracked posts, XP, and level
