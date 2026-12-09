@@ -1,20 +1,41 @@
+"""Discord gateway lifecycle, event dispatch, and auto-reconnection."""
+
 import asyncio
-import importlib
 import re
 import threading
+import time
 
 import discord
 
+from _utils import optional_import
 
-def _optional_import(name: str):
-    try:
-        return importlib.import_module(name)
-    except Exception:
-        return None
+_service_thread: threading.Thread | None = None
+_stop_event = threading.Event()
 
 
 def _strip_mention(content: str, bot_id: int) -> str:
     return re.sub(rf"<@!?{bot_id}>", "", content or "").strip()
+
+
+async def _dispatch_message(client: discord.Client, message: discord.Message, logger=None) -> None:
+    register_mod = optional_import("register")
+    if register_mod and hasattr(register_mod, "is_registering") and register_mod.is_registering(message.author.id):
+        return
+
+    if client.user in message.mentions:
+        commands_mod = optional_import("commands")
+        if commands_mod and hasattr(commands_mod, "handle_command"):
+            await commands_mod.handle_command(
+                client,
+                message,
+                _strip_mention(message.content, client.user.id),
+                logger=logger,
+            )
+        return
+
+    tracker_mod = optional_import("tracker")
+    if tracker_mod and hasattr(tracker_mod, "track_message"):
+        await tracker_mod.track_message(message, logger=logger)
 
 
 def _create_client(use_message_content: bool, logger=None) -> discord.Client:
@@ -25,10 +46,8 @@ def _create_client(use_message_content: bool, logger=None) -> discord.Client:
     else:
         client = discord.Client()
 
-    slash_mod = _optional_import("slash")
-    tree = None
-    if slash_mod and hasattr(slash_mod, "setup_slash_commands"):
-        tree = slash_mod.setup_slash_commands(client, logger=logger)
+    slash_mod = optional_import("slash")
+    tree = slash_mod.setup_slash_commands(client, logger=logger) if slash_mod and hasattr(slash_mod, "setup_slash_commands") else None
 
     @client.event
     async def on_ready():
@@ -52,26 +71,21 @@ def _create_client(use_message_content: bool, logger=None) -> discord.Client:
     async def on_message(message: discord.Message):
         if message.author.bot or client.user is None:
             return
-
         try:
-            register_mod = _optional_import("register")
-            if register_mod and hasattr(register_mod, "is_registering"):
-                if register_mod.is_registering(message.author.id):
-                    return
-
-            if client.user in message.mentions:
-                commands_mod = _optional_import("commands")
-                if commands_mod and hasattr(commands_mod, "handle_command"):
-                    cmd_text = _strip_mention(message.content, client.user.id)
-                    await commands_mod.handle_command(client, message, cmd_text, logger=logger)
-                return
-
-            tracker_mod = _optional_import("tracker")
-            if tracker_mod and hasattr(tracker_mod, "track_message"):
-                await tracker_mod.track_message(message, logger=logger)
+            await _dispatch_message(client, message, logger=logger)
         except Exception as exc:
             if logger:
                 logger.error(f"dc: message handling error: {exc}")
+
+    @client.event
+    async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
+        try:
+            tracker_mod = optional_import("tracker")
+            if tracker_mod and hasattr(tracker_mod, "handle_raw_reaction_add"):
+                await tracker_mod.handle_raw_reaction_add(client, payload, logger=logger)
+        except Exception as exc:
+            if logger:
+                logger.error(f"dc: reaction handling error: {exc}")
 
     return client
 
@@ -93,23 +107,25 @@ async def _run_client_with_fallback(token: str, logger=None) -> None:
             await client.start(token)
 
 
-_service_thread: threading.Thread | None = None
-
-
 def get_service_thread() -> threading.Thread | None:
     return _service_thread
 
 
+def stop_bot() -> None:
+    _stop_event.set()
+
+
 def start_bot(logger=None) -> threading.Thread | None:
     global _service_thread
-    cred = _optional_import("cred")
+    _stop_event.clear()
+    cred = optional_import("cred")
     token = cred.get_cred("DISCORD_TOKEN") if cred else None
     if not token:
         if logger:
             logger.error("dc: DISCORD_TOKEN not found in .env or environment")
         return None
 
-    db = _optional_import("db")
+    db = optional_import("db")
     if db and hasattr(db, "init_db"):
         db.init_db()
 
@@ -117,11 +133,27 @@ def start_bot(logger=None) -> threading.Thread | None:
         logger.working("dc: starting Discord bot...")
 
     def _runner():
-        try:
-            asyncio.run(_run_client_with_fallback(token, logger=logger))
-        except Exception as exc:
-            if logger:
-                logger.error(f"dc: bot stopped with error: {exc}")
+        delay = 2
+        while not _stop_event.is_set():
+            started = time.monotonic()
+            try:
+                asyncio.run(_run_client_with_fallback(token, logger=logger))
+                if _stop_event.is_set():
+                    break
+                if logger:
+                    logger.warn(f"dc: connection closed; reconnecting in {delay}s...")
+            except discord.LoginFailure as exc:
+                if logger:
+                    logger.error(f"dc: invalid Discord token ({exc}); stopping bot.")
+                break
+            except Exception as exc:
+                if logger:
+                    logger.error(f"dc: bot error ({exc}); auto-reconnecting in {delay}s...")
+
+            if (time.monotonic() - started) > 60:
+                delay = 2
+            _stop_event.wait(delay)
+            delay = min(delay * 2, 30)
 
     thread = threading.Thread(target=_runner, name="discord-bot", daemon=True)
     thread.start()

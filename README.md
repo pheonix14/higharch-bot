@@ -4,7 +4,7 @@ Plug-and-play Discord bot and modular plugin runner built with `discord.py`.
 
 ## Structure
 
-- `main.py` - Connects the logger and plugin manager; handles missing or failing modules gracefully.
+- `main.py` - Supervisor + plug-and-play runner that auto-reloads on code/config edits and auto-restarts on crashes.
 - `log.py` - Terminal logger printing `LOADING`, `PROCESSING`, `WORKING`, `INFO`, `WARN`, `ERROR`, and `DONE` stages.
 - `plugin.py` - Discovers and executes core modules and plugins inside `plugin/` and `sector/`.
 - `hengine.py` - Core engine module.
@@ -30,10 +30,10 @@ Use `/` slash commands or tag the bot before a command (for example `/register` 
 - `/register` | `@bot register` - Register with Name, College, and Course to get a Unique ID
 - `/post` - Submit a tracked post (`title`, `description` > 60 chars, optional `unique_id` and `attachment`)
 - `/posts` | `@bot posts` - View your recent tracked posts
-- `/profile` | `@bot profile` - View your profile (or another member via `/profile member`)
+- `/p` | `/profile` | `@bot p` | `@bot profile` - View your profile (or another member via `/profile member`)
 - `/status` | `@bot status` - View your account and last post status
-- `/progress` | `@bot progress` - View your tracked posts, XP, and level
-- `/profile_card` | `@bot profile card` - View your visual profile card
+- `/pr` | `/progress` | `@bot pr` | `@bot progress` - View your tracked posts, XP, and level
+- `/pc` | `/profile_card` | `@bot pc` | `@bot profile card` - View your visual profile card
 - `/pcc` | `@bot pcc` - Customize profile card background (`1` Halftone / `2` Ink Wash) and colors
 - `/rank` | `@bot rank` - View your leaderboard rank
 - `/leaderboard` | `@bot leaderboard` - View the top users leaderboard
@@ -44,7 +44,12 @@ Use `/` slash commands or tag the bot before a command (for example `/register` 
 - `/settings` | `@bot settings` - View your nickname, mute, and DM settings
 - `/ping` | `@bot ping` - Check bot responsiveness and latency
 - `/invite` | `@bot invite` - Get the bot invite link (with `applications.commands` scope)
-- `/help` | `@bot help` - Show all commands and submission format
+- `/help` | `@bot help` - Show paginated command guide
+- `/set_channel` | `@bot setchannel [#channel]` - Lock all commands to a single channel
+- `/clear_channel` | `@bot clearchannel` - Allow commands in all channels
+- `/set_role` | `@bot setrole [@role]` - Set verifier role tagged on new posts
+- `/set_verified_emoji` | `@bot setemoji <emoji>` - Set verified tick emoji reaction
+- `/server_settings` | `@bot serversettings` - View server channel/role/reaction settings
 
 ## Post Tracking Format
 

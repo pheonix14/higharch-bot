@@ -1,14 +1,13 @@
+"""Submission validation, tracking, and admin reaction verification."""
+
 import re
 
-try:
-    import db
-except ImportError:
-    db = None
+import discord
 
-try:
-    import msg as msg_mgr
-except ImportError:
-    msg_mgr = None
+from _utils import optional_import
+
+db = optional_import("db")
+msg_mgr = optional_import("msg")
 
 UID_PATTERN = re.compile(r"\bHA-[A-Z0-9]{4,}\b", re.IGNORECASE)
 _LABEL_PATTERN = re.compile(
@@ -17,80 +16,129 @@ _LABEL_PATTERN = re.compile(
 )
 MIN_DESCRIPTION_CHARS = 60  # Must be strictly > 60 characters (61+)
 
+PENDING_TICK = "\u2611\ufe0f"
+DEFAULT_VERIFIED_EMOJI = "\u2705"
+TRIGGER_TICKS = frozenset({PENDING_TICK, DEFAULT_VERIFIED_EMOJI, "\u2714\ufe0f", "\u2714"})
+
 
 def is_submission_attempt(text: str) -> bool:
     if not text:
         return False
-    if UID_PATTERN.search(text):
-        return True
-    return bool(_LABEL_PATTERN.search(text))
+    return bool(UID_PATTERN.search(text) or _LABEL_PATTERN.search(text))
+
+
+def _parse_labeled_submission(text: str, matches: list[re.Match[str]]) -> tuple[str | None, str | None, str | None]:
+    fields: dict[str, str] = {}
+    for idx, match in enumerate(matches):
+        key = match.group(1).lower()
+        key = "id" if key == "uid" else ("description" if key == "desc" else key)
+        start = match.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        fields[key] = text[start:end].strip().rstrip(",").strip()
+
+    uid_match = UID_PATTERN.search(fields.get("id", "")) or UID_PATTERN.search(text)
+    return (
+        uid_match.group(0).upper() if uid_match else None,
+        fields.get("title") or None,
+        fields.get("description") or None,
+    )
 
 
 def parse_submission(text: str) -> tuple[str | None, str | None, str | None]:
     """Parse (unique_id, title, description) from labeled, comma, or multi-line format."""
-    text = (text or "").strip()
-    if not text:
+    cleaned = (text or "").strip()
+    if not cleaned:
         return None, None, None
 
-    label_matches = list(_LABEL_PATTERN.finditer(text))
+    label_matches = list(_LABEL_PATTERN.finditer(cleaned))
     if label_matches:
-        fields: dict[str, str] = {}
-        for idx, match in enumerate(label_matches):
-            key = match.group(1).lower()
-            if key == "uid":
-                key = "id"
-            elif key == "desc":
-                key = "description"
+        return _parse_labeled_submission(cleaned, label_matches)
 
-            start = match.end()
-            end = label_matches[idx + 1].start() if idx + 1 < len(label_matches) else len(text)
-            value = text[start:end].strip().rstrip(",").strip()
-            fields[key] = value
-
-        uid_raw = fields.get("id", "")
-        uid_match = UID_PATTERN.search(uid_raw) or UID_PATTERN.search(text)
-        uid = uid_match.group(0).upper() if uid_match else None
-        title = fields.get("title") or None
-        description = fields.get("description") or None
-        return uid, title, description
-
-    if "," in text:
-        parts = [p.strip() for p in text.split(",", 2)]
+    if "," in cleaned:
+        parts = [p.strip() for p in cleaned.split(",", 2)]
         uid_match = UID_PATTERN.search(parts[0])
         if uid_match:
-            uid = uid_match.group(0).upper()
-            title = parts[1] if len(parts) >= 2 and parts[1] else None
-            description = parts[2] if len(parts) >= 3 and parts[2] else None
-            return uid, title, description
+            return (
+                uid_match.group(0).upper(),
+                parts[1] if len(parts) >= 2 and parts[1] else None,
+                parts[2] if len(parts) >= 3 and parts[2] else None,
+            )
 
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
     if lines:
         uid_match = UID_PATTERN.search(lines[0])
         if uid_match:
-            uid = uid_match.group(0).upper()
-            title = lines[1] if len(lines) >= 2 else None
-            description = "\n".join(lines[2:]).strip() if len(lines) >= 3 else None
-            return uid, title, description or None
+            desc = "\n".join(lines[2:]).strip() if len(lines) >= 3 else ""
+            return uid_match.group(0).upper(), lines[1] if len(lines) >= 2 else None, desc or None
 
-    uid_match = UID_PATTERN.search(text)
+    uid_match = UID_PATTERN.search(cleaned)
     return (uid_match.group(0).upper() if uid_match else None), None, None
 
 
-async def process_submission(
-    author,
-    channel_id: str | int,
+def resolve_verifier_mention(guild) -> str:
+    """Resolve the configured verifier role mention or default Admin role mention."""
+    if guild is None or db is None:
+        return "@Admin"
+
+    cfg = db.get_guild_settings(str(guild.id))
+    role_id = cfg.get("verify_role_id") or ""
+    if role_id:
+        role = guild.get_role(int(role_id)) if hasattr(guild, "get_role") else None
+        return role.mention if role is not None else f"<@&{role_id}>"
+
+    roles = getattr(guild, "roles", []) or []
+    for r in roles:
+        if getattr(r, "name", "").lower() == "admin":
+            return r.mention
+    for r in roles:
+        perms = getattr(r, "permissions", None)
+        if perms and getattr(perms, "administrator", False) and not getattr(r, "managed", False):
+            return r.mention
+    return "@Admin"
+
+
+def is_authorized_verifier(member, guild_cfg: dict) -> bool:
+    """Return True if member is an Administrator or holds the verifier role."""
+    if member is None or getattr(member, "bot", False):
+        return False
+    perms = getattr(member, "guild_permissions", None)
+    if perms and getattr(perms, "administrator", False):
+        return True
+    role_id = guild_cfg.get("verify_role_id") or ""
+    roles = getattr(member, "roles", []) or []
+    if role_id:
+        return any(str(getattr(r, "id", "")) == role_id for r in roles)
+    return any(getattr(r, "name", "").lower() == "admin" for r in roles)
+
+
+async def _safe_react(message, emoji: str) -> None:
+    if message is None or not hasattr(message, "add_reaction"):
+        return
+    try:
+        await message.add_reaction(emoji)
+    except discord.HTTPException:
+        pass
+
+
+async def _notify_verifiers(channel, guild, author, unique_id: str, reply_target=None):
+    if guild is None:
+        return None
+    role_tag = resolve_verifier_mention(guild)
+    notice = f"{role_tag} User {author.mention} has posted (`{unique_id}`). Please check and react to verify."
+    allowed = discord.AllowedMentions(roles=True, users=True)
+    if reply_target is not None and hasattr(reply_target, "reply"):
+        return await reply_target.reply(notice, allowed_mentions=allowed)
+    if channel is not None and hasattr(channel, "send"):
+        return await channel.send(notice, allowed_mentions=allowed)
+    return None
+
+
+def _validate_submission(
+    author_id: str | int,
     uid: str | None,
     title: str | None,
     description: str | None,
-    attachments_count: int,
-    reply_fn,
-    logger=None,
-) -> bool:
-    """Validate and record a submission from either a message or slash command."""
-    if db is None:
-        await reply_fn("Storage plugin (`db.py`) is unavailable.")
-        return False
-
+) -> tuple[dict | None, list[str]]:
     errors: list[str] = []
     user = None
     if not uid:
@@ -99,7 +147,7 @@ async def process_submission(
         user = db.get_user_by_uid(uid)
         if not user:
             errors.append(f"Unique ID `{uid}` is not registered.")
-        elif user["discord_id"] != str(author.id):
+        elif user["discord_id"] != str(author_id):
             errors.append(f"Unique ID `{uid}` does not belong to your account.")
 
     if not title or not title.strip():
@@ -113,37 +161,67 @@ async def process_submission(
             f"`description` must be more than {MIN_DESCRIPTION_CHARS} characters "
             f"(got {len(desc_text)}, need {MIN_DESCRIPTION_CHARS + 1}+)."
         )
+    return user, errors
 
+
+def _format_validation_error(errors: list[str]) -> str:
+    reasons = "\n".join(f"- {err}" for err in errors)
+    return (
+        f"**Submission failed because of unmet criteria:**\n"
+        f"{reasons}\n\n"
+        f"**Required format** (attachments optional):\n"
+        f"```\n"
+        f"id: HA-XXXX\n"
+        f"title: Your title\n"
+        f"description: Your detailed description (more than 60 characters)...\n"
+        f"```\n"
+        f"Or comma-separated: `HA-XXXX, Your title, Your detailed description (> 60 chars)...`"
+    )
+
+
+async def process_submission(
+    author,
+    channel_id: str | int,
+    uid: str | None,
+    title: str | None,
+    description: str | None,
+    attachments_count: int,
+    reply_fn,
+    guild=None,
+    source_message=None,
+    logger=None,
+) -> tuple[bool, int | None]:
+    """Validate and record a submission from either a message or slash command."""
+    if db is None:
+        await reply_fn("Storage plugin (`db.py`) is unavailable.")
+        return False, None
+
+    user, errors = _validate_submission(author.id, uid, title, description)
     if errors:
-        reasons = "\n".join(f"- {err}" for err in errors)
-        await reply_fn(
-            f"**Submission failed because of unmet criteria:**\n"
-            f"{reasons}\n\n"
-            f"**Required format** (attachments optional):\n"
-            f"```\n"
-            f"id: HA-XXXX\n"
-            f"title: Your title\n"
-            f"description: Your detailed description (more than 60 characters)...\n"
-            f"```\n"
-            f"Or comma-separated: `HA-XXXX, Your title, Your detailed description (> 60 chars)...`"
-        )
+        await reply_fn(_format_validation_error(errors))
         if logger:
             logger.warn(f"tracker: rejected submission from {author.id} ({len(errors)} unmet criteria)")
-        return False
+        return False, None
 
-    db.record_post(
+    desc_text = description.strip()
+    post_id = db.record_post(
         discord_id=str(author.id),
         unique_id=user["unique_id"],
         title=title.strip(),
         content=desc_text,
         attachments_count=attachments_count,
         channel_id=str(channel_id),
+        guild_id=str(guild.id) if guild is not None else "",
+        message_id=str(source_message.id) if source_message is not None else "",
     )
 
     if logger:
         logger.working(
             f"tracker: recorded post for {user['unique_id']} | title='{title.strip()}' | attachments={attachments_count}"
         )
+
+    if source_message is not None:
+        await _safe_react(source_message, PENDING_TICK)
 
     att_note = f" | **Attachments:** {attachments_count}" if attachments_count else ""
     display_name = db.get_display_name(user) if hasattr(db, "get_display_name") else user["name"]
@@ -153,17 +231,20 @@ async def process_submission(
         f"- **Progress:** +10 XP (Total Posts: {user['posts_count'] + 1} | XP: {user['xp'] + 10})"
     )
     if msg_mgr is not None:
-        await msg_mgr.send_update(
-            user,
-            None,
-            update_text,
-            logger=logger,
-            author=author,
-            reply_fn=reply_fn,
-        )
+        await msg_mgr.send_update(user, None, update_text, logger=logger, author=author, reply_fn=reply_fn)
     else:
         await reply_fn(update_text)
-    return True
+
+    if source_message is not None and guild is not None:
+        await _notify_verifiers(
+            getattr(source_message, "channel", None),
+            guild,
+            author,
+            user["unique_id"],
+            reply_target=source_message,
+        )
+
+    return True, post_id
 
 
 async def track_message(message, logger=None, text_override: str | None = None) -> bool:
@@ -176,17 +257,19 @@ async def track_message(message, logger=None, text_override: str | None = None) 
         return False
 
     uid, title, description = parse_submission(raw_text)
-    attachments_count = len(getattr(message, "attachments", None) or [])
-    return await process_submission(
+    ok, _ = await process_submission(
         author=message.author,
         channel_id=message.channel.id,
         uid=uid,
         title=title,
         description=description,
-        attachments_count=attachments_count,
+        attachments_count=len(getattr(message, "attachments", None) or []),
         reply_fn=message.reply,
+        guild=getattr(message, "guild", None),
+        source_message=message,
         logger=logger,
     )
+    return ok
 
 
 async def track_slash_post(
@@ -207,29 +290,102 @@ async def track_slash_post(
         user = db.get_user(str(interaction.user.id))
         uid = user["unique_id"] if user else None
 
+    sent_holder = {"msg": None}
+
     async def _slash_reply(text: str) -> None:
         if interaction.response.is_done():
-            await interaction.followup.send(text)
+            sent_holder["msg"] = await interaction.followup.send(text, wait=True)
         else:
             await interaction.response.send_message(text)
+            try:
+                sent_holder["msg"] = await interaction.original_response()
+            except discord.HTTPException:
+                sent_holder["msg"] = None
 
-    attachments_count = 1 if attachment is not None else 0
-    ok = await process_submission(
+    ok, post_id = await process_submission(
         author=interaction.user,
         channel_id=interaction.channel_id or 0,
         uid=uid,
         title=title,
         description=description,
-        attachments_count=attachments_count,
+        attachments_count=1 if attachment is not None else 0,
         reply_fn=_slash_reply,
+        guild=getattr(interaction, "guild", None),
+        source_message=None,
         logger=logger,
     )
-    if ok and not interaction.response.is_done():
+    if not ok or post_id is None:
+        return ok
+
+    guild = getattr(interaction, "guild", None)
+    channel = getattr(interaction, "channel", None)
+    if not interaction.response.is_done():
         await interaction.response.send_message("Post tracked!", ephemeral=True)
-    return ok
+        if guild is not None and channel is not None:
+            verify_msg = await _notify_verifiers(channel, guild, interaction.user, uid)
+            if verify_msg is not None:
+                db.set_post_message_id(post_id, str(verify_msg.id))
+                await _safe_react(verify_msg, PENDING_TICK)
+    elif sent_holder["msg"] is not None:
+        db.set_post_message_id(post_id, str(sent_holder["msg"].id))
+        await _safe_react(sent_holder["msg"], PENDING_TICK)
+        await _notify_verifiers(channel, guild, interaction.user, uid, reply_target=sent_holder["msg"])
+    return True
+
+
+async def _resolve_verifier_member(client, payload):
+    member = getattr(payload, "member", None)
+    if member is not None:
+        return member
+    guild = client.get_guild(payload.guild_id) or await client.fetch_guild(payload.guild_id)
+    return guild.get_member(payload.user_id) or await guild.fetch_member(payload.user_id)
+
+
+async def handle_raw_reaction_add(client, payload, logger=None) -> bool:
+    """Handle admin/verifier tick reactions on tracked posts."""
+    if db is None or client.user is None:
+        return False
+    if payload.user_id == client.user.id or payload.guild_id is None:
+        return False
+
+    post = db.get_post_by_message_id(str(payload.message_id))
+    if not post or post.get("verified"):
+        return False
+
+    guild_cfg = db.get_guild_settings(str(payload.guild_id))
+    verified_emoji = guild_cfg.get("verified_emoji") or DEFAULT_VERIFIED_EMOJI
+    emoji_str = str(payload.emoji)
+    emoji_name = getattr(payload.emoji, "name", "")
+    if emoji_str not in TRIGGER_TICKS and emoji_str != verified_emoji and emoji_name != verified_emoji:
+        return False
+
+    try:
+        member = await _resolve_verifier_member(client, payload)
+    except discord.HTTPException:
+        return False
+
+    if not is_authorized_verifier(member, guild_cfg):
+        return False
+    if not db.verify_post(post["id"], str(payload.user_id)):
+        return False
+
+    try:
+        channel = client.get_channel(payload.channel_id) or await client.fetch_channel(payload.channel_id)
+        target_msg = await channel.fetch_message(payload.message_id)
+    except discord.HTTPException:
+        return False
+
+    await _safe_react(target_msg, verified_emoji)
+    await target_msg.reply(
+        f"Verified by <@{payload.user_id}> (Unique ID: `{post['unique_id']}`)",
+        allowed_mentions=discord.AllowedMentions(users=True),
+    )
+    if logger:
+        logger.working(f"tracker: post {post['id']} ({post['unique_id']}) verified by {payload.user_id}")
+    return True
 
 
 def run(logger=None) -> None:
-    """Entry point for post & progress tracking plugin."""
+    """Entry point for post & verification tracker."""
     log = logger.working if logger and hasattr(logger, "working") else print
-    log("tracker: unique ID post & progress tracker ready")
+    log("tracker: unique ID post & verification tracker ready")

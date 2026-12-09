@@ -1,12 +1,9 @@
-try:
-    import db
-except ImportError:
-    db = None
+"""Message delivery manager for DM routing, update muting, and nicknames."""
 
-try:
-    import dm
-except ImportError:
-    dm = None
+from _utils import optional_import
+
+db = optional_import("db")
+dm = optional_import("dm")
 
 
 async def send_update(

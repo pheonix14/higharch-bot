@@ -1,63 +1,70 @@
+"""Slash command registration and Discord app_commands tree."""
+
 import discord
 from discord import app_commands
 
-try:
-    import card
-except ImportError:
-    card = None
+from _utils import bot_mention as _bot_tag
+from _utils import optional_import
 
-try:
-    import commands as cmd_mgr
-except ImportError:
-    cmd_mgr = None
+card = optional_import("card")
+cmd_mgr = optional_import("commands")
+db = optional_import("db")
+msg_mgr = optional_import("msg")
+profile = optional_import("profile")
+register = optional_import("register")
+tracker = optional_import("tracker")
 
-try:
-    import db
-except ImportError:
-    db = None
-
-try:
-    import msg as msg_mgr
-except ImportError:
-    msg_mgr = None
-
-try:
-    import profile
-except ImportError:
-    profile = None
-
-try:
-    import register
-except ImportError:
-    register = None
-
-try:
-    import tracker
-except ImportError:
-    tracker = None
+_ADMIN_SLASH_CMDS = frozenset({
+    "set_channel",
+    "clear_channel",
+    "set_role",
+    "set_verified_emoji",
+    "server_settings",
+})
 
 
-def _bot_tag(client: discord.Client) -> str:
-    user = getattr(client, "user", None)
-    return user.mention if user is not None and hasattr(user, "mention") else "@bot"
+class _ArchyTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if cmd_mgr is None:
+            return True
+        cmd_name = interaction.command.name if interaction.command else ""
+        err = cmd_mgr.check_channel_allowed(
+            getattr(interaction, "guild", None),
+            getattr(interaction, "channel_id", None),
+            member=getattr(interaction, "user", None),
+            is_admin_setup=(cmd_name in _ADMIN_SLASH_CMDS),
+        )
+        if err:
+            await interaction.response.send_message(err, ephemeral=True)
+            return False
+        return True
 
 
-def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.CommandTree:
-    """Register all slash commands on a CommandTree bound to client."""
-    tree = app_commands.CommandTree(client)
+async def _require_plugin(interaction: discord.Interaction, module, name: str) -> bool:
+    if module is not None:
+        return True
+    await interaction.response.send_message(f"`{name}` plugin is unavailable.", ephemeral=True)
+    return False
 
+
+async def _require_admin_guild(interaction: discord.Interaction) -> bool:
+    if interaction.guild is None or db is None:
+        await interaction.response.send_message("Must be run inside a server.", ephemeral=True)
+        return False
+    if cmd_mgr is None or not cmd_mgr.is_guild_admin(interaction.user):
+        await interaction.response.send_message("Only server administrators can configure this.", ephemeral=True)
+        return False
+    return True
+
+
+def _register_profile_commands(tree: app_commands.CommandTree, client: discord.Client, logger=None) -> None:
     @tree.command(name="register", description="Register with Name, College, and Course to get a Unique ID")
     async def slash_register(interaction: discord.Interaction):
-        if register is None:
-            await interaction.response.send_message("`register` plugin is unavailable.", ephemeral=True)
-            return
-        await register.handle_register_interaction(interaction, logger=logger)
+        if await _require_plugin(interaction, register, "register"):
+            await register.handle_register_interaction(interaction, logger=logger)
 
-    @tree.command(name="profile", description="View your profile or another member's profile")
-    @app_commands.describe(member="Optional member to view")
-    async def slash_profile(interaction: discord.Interaction, member: discord.Member | None = None):
-        if profile is None:
-            await interaction.response.send_message("`profile` plugin is unavailable.", ephemeral=True)
+    async def _send_profile(interaction: discord.Interaction, member: discord.Member | None = None):
+        if not await _require_plugin(interaction, profile, "profile"):
             return
         target = member or interaction.user
         text = profile.build_profile_text(
@@ -67,25 +74,35 @@ def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.Co
         )
         await interaction.response.send_message(text)
 
+    @tree.command(name="profile", description="View your profile or another member's profile")
+    @app_commands.describe(member="Optional member to view")
+    async def slash_profile(interaction: discord.Interaction, member: discord.Member | None = None):
+        await _send_profile(interaction, member=member)
+
+    @tree.command(name="p", description="Shortcut for /profile")
+    @app_commands.describe(member="Optional member to view")
+    async def slash_p(interaction: discord.Interaction, member: discord.Member | None = None):
+        await _send_profile(interaction, member=member)
+
     @tree.command(name="status", description="View your account status, settings, and last tracked post")
     async def slash_status(interaction: discord.Interaction):
-        if profile is None:
-            await interaction.response.send_message("`profile` plugin is unavailable.", ephemeral=True)
-            return
-        await interaction.response.send_message(profile.build_status_text(interaction.user.id, _bot_tag(client)))
+        if await _require_plugin(interaction, profile, "profile"):
+            await interaction.response.send_message(profile.build_status_text(interaction.user.id, _bot_tag(client)))
+
+    async def _send_progress(interaction: discord.Interaction):
+        if await _require_plugin(interaction, profile, "profile"):
+            await interaction.response.send_message(profile.build_progress_text(interaction.user.id, _bot_tag(client)))
 
     @tree.command(name="progress", description="View your tracked posts, XP, and level")
     async def slash_progress(interaction: discord.Interaction):
-        if profile is None:
-            await interaction.response.send_message("`profile` plugin is unavailable.", ephemeral=True)
-            return
-        await interaction.response.send_message(profile.build_progress_text(interaction.user.id, _bot_tag(client)))
+        await _send_progress(interaction)
 
-    @tree.command(name="profile_card", description="View your visual profile card or another member's card")
-    @app_commands.describe(member="Optional member to view")
-    async def slash_profile_card(interaction: discord.Interaction, member: discord.Member | None = None):
-        if profile is None:
-            await interaction.response.send_message("`profile` plugin is unavailable.", ephemeral=True)
+    @tree.command(name="pr", description="Shortcut for /progress")
+    async def slash_pr(interaction: discord.Interaction):
+        await _send_progress(interaction)
+
+    async def _send_profile_card(interaction: discord.Interaction, member: discord.Member | None = None):
+        if not await _require_plugin(interaction, profile, "profile"):
             return
         await interaction.response.defer()
         target = member or interaction.user
@@ -97,10 +114,17 @@ def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.Co
         if err:
             await interaction.followup.send(err, ephemeral=True)
             return
-        if file is not None:
-            await interaction.followup.send(file=file)
-        else:
-            await interaction.followup.send(embed=embed)
+        await interaction.followup.send(file=file) if file is not None else await interaction.followup.send(embed=embed)
+
+    @tree.command(name="profile_card", description="View your visual profile card or another member's card")
+    @app_commands.describe(member="Optional member to view")
+    async def slash_profile_card(interaction: discord.Interaction, member: discord.Member | None = None):
+        await _send_profile_card(interaction, member=member)
+
+    @tree.command(name="pc", description="Shortcut for /profile_card")
+    @app_commands.describe(member="Optional member to view")
+    async def slash_pc(interaction: discord.Interaction, member: discord.Member | None = None):
+        await _send_profile_card(interaction, member=member)
 
     @tree.command(name="pcc", description="Customize your profile card background and colors")
     @app_commands.describe(
@@ -120,10 +144,8 @@ def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.Co
         color: str | None = None,
         code_color: str | None = None,
     ):
-        if card is None or db is None:
-            await interaction.response.send_message("Card customization plugin is unavailable.", ephemeral=True)
+        if not await _require_plugin(interaction, card, "card") or not await _require_plugin(interaction, db, "db"):
             return
-
         user = db.get_user(str(interaction.user.id))
         if not user:
             await interaction.response.send_message(
@@ -131,7 +153,6 @@ def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.Co
                 ephemeral=True,
             )
             return
-
         if background is None and color is None and code_color is None:
             bg_label = card.CARD_BACKGROUNDS.get(user.get("card_bg", "ink"), ("Ink Wash", ""))[0]
             await interaction.response.send_message(
@@ -145,49 +166,39 @@ def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.Co
             return
 
         new_bg = background.value if background is not None else None
-        new_color = None
-        new_code_color = None
-        if color is not None:
-            new_color = card.resolve_color(color)
-            if not new_color:
-                await interaction.response.send_message(
-                    "Invalid color. Use purple, blue, crimson, emerald, dark, or `#RRGGBB`.",
-                    ephemeral=True,
-                )
-                return
-        if code_color is not None:
-            new_code_color = card.resolve_color(code_color)
-            if not new_code_color:
-                await interaction.response.send_message(
-                    "Invalid code_color. Use a preset name or `#RRGGBB`.",
-                    ephemeral=True,
-                )
-                return
+        new_color = card.resolve_color(color) if color is not None else None
+        new_code_color = card.resolve_color(code_color) if code_color is not None else None
+        if (color is not None and not new_color) or (code_color is not None and not new_code_color):
+            await interaction.response.send_message(
+                "Invalid color. Use purple, blue, crimson, emerald, dark, or `#RRGGBB`.",
+                ephemeral=True,
+            )
+            return
 
         await interaction.response.defer(ephemeral=True)
         db.set_card_prefs(str(interaction.user.id), bg=new_bg, color=new_color, code_color=new_code_color)
         updated = db.get_user(str(interaction.user.id))
         buf = await card.render_profile_card(interaction.user, updated)
+        bg_name = card.CARD_BACKGROUNDS.get(updated.get("card_bg", "ink"), ("Ink Wash", ""))[0]
         await interaction.followup.send(
             content=(
-                f"Updated card: background `{card.CARD_BACKGROUNDS.get(updated.get('card_bg', 'ink'), ('Ink Wash', ''))[0]}` "
+                f"Updated card: background `{bg_name}` "
                 f"| pill `{updated.get('card_color', '#360087')}` | ID text `{updated.get('card_code_color', '#111111')}`"
             ),
             file=discord.File(buf, filename="profile_card.png"),
             ephemeral=True,
         )
 
+
+def _register_tracking_commands(tree: app_commands.CommandTree, client: discord.Client, logger=None) -> None:
     @tree.command(name="rank", description="View your leaderboard rank")
     async def slash_rank(interaction: discord.Interaction):
-        if profile is None:
-            await interaction.response.send_message("`profile` plugin is unavailable.", ephemeral=True)
-            return
-        await interaction.response.send_message(profile.build_rank_text(interaction.user.id, _bot_tag(client)))
+        if await _require_plugin(interaction, profile, "profile"):
+            await interaction.response.send_message(profile.build_rank_text(interaction.user.id, _bot_tag(client)))
 
     @tree.command(name="leaderboard", description="View the top users leaderboard")
     async def slash_leaderboard(interaction: discord.Interaction):
-        if profile is None:
-            await interaction.response.send_message("`profile` plugin is unavailable.", ephemeral=True)
+        if not await _require_plugin(interaction, profile, "profile"):
             return
         err, embed = profile.build_leaderboard_embed()
         if err:
@@ -197,10 +208,8 @@ def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.Co
 
     @tree.command(name="posts", description="View your recent tracked posts")
     async def slash_posts(interaction: discord.Interaction):
-        if profile is None:
-            await interaction.response.send_message("`profile` plugin is unavailable.", ephemeral=True)
-            return
-        await interaction.response.send_message(profile.build_posts_text(interaction.user.id, _bot_tag(client)))
+        if await _require_plugin(interaction, profile, "profile"):
+            await interaction.response.send_message(profile.build_posts_text(interaction.user.id, _bot_tag(client)))
 
     @tree.command(name="post", description="Submit a tracked post (requires description > 60 characters)")
     @app_commands.describe(
@@ -216,84 +225,134 @@ def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.Co
         unique_id: str | None = None,
         attachment: discord.Attachment | None = None,
     ):
-        if tracker is None:
-            await interaction.response.send_message("`tracker` plugin is unavailable.", ephemeral=True)
-            return
-        await tracker.track_slash_post(
-            interaction,
-            title=title,
-            description=description,
-            unique_id=unique_id,
-            attachment=attachment,
-            logger=logger,
-        )
+        if await _require_plugin(interaction, tracker, "tracker"):
+            await tracker.track_slash_post(
+                interaction,
+                title=title,
+                description=description,
+                unique_id=unique_id,
+                attachment=attachment,
+                logger=logger,
+            )
 
+
+def _register_message_and_utility_commands(tree: app_commands.CommandTree, client: discord.Client, logger=None) -> None:
     @tree.command(name="nickname", description="Set or clear your nickname")
     @app_commands.describe(name="Your new nickname (or 'clear' to remove)")
     async def slash_nickname(interaction: discord.Interaction, name: str):
-        if msg_mgr is None:
-            await interaction.response.send_message("`msg` plugin is unavailable.", ephemeral=True)
-            return
-        reply = msg_mgr.apply_nickname(interaction.user.id, name, _bot_tag(client), logger=logger)
-        await interaction.response.send_message(reply, ephemeral=True)
+        if await _require_plugin(interaction, msg_mgr, "msg"):
+            await interaction.response.send_message(
+                msg_mgr.apply_nickname(interaction.user.id, name, _bot_tag(client), logger=logger),
+                ephemeral=True,
+            )
 
     @tree.command(name="mute", description="Mute updates such as congratulations")
     async def slash_mute(interaction: discord.Interaction):
-        if msg_mgr is None:
-            await interaction.response.send_message("`msg` plugin is unavailable.", ephemeral=True)
-            return
-        reply = msg_mgr.apply_mute(interaction.user.id, True, _bot_tag(client), logger=logger)
-        await interaction.response.send_message(reply, ephemeral=True)
+        if await _require_plugin(interaction, msg_mgr, "msg"):
+            await interaction.response.send_message(
+                msg_mgr.apply_mute(interaction.user.id, True, _bot_tag(client), logger=logger),
+                ephemeral=True,
+            )
 
     @tree.command(name="unmute", description="Unmute updates such as congratulations")
     async def slash_unmute(interaction: discord.Interaction):
-        if msg_mgr is None:
-            await interaction.response.send_message("`msg` plugin is unavailable.", ephemeral=True)
-            return
-        reply = msg_mgr.apply_mute(interaction.user.id, False, _bot_tag(client), logger=logger)
-        await interaction.response.send_message(reply, ephemeral=True)
+        if await _require_plugin(interaction, msg_mgr, "msg"):
+            await interaction.response.send_message(
+                msg_mgr.apply_mute(interaction.user.id, False, _bot_tag(client), logger=logger),
+                ephemeral=True,
+            )
 
     @tree.command(name="dm", description="Route updates to your DMs instead of the server channel")
     @app_commands.describe(enabled="True to receive updates via DM, False for server channel")
     async def slash_dm(interaction: discord.Interaction, enabled: bool):
-        if msg_mgr is None:
-            await interaction.response.send_message("`msg` plugin is unavailable.", ephemeral=True)
-            return
-        reply = await msg_mgr.apply_dm_mode(interaction.user, enabled, _bot_tag(client), logger=logger)
-        await interaction.response.send_message(reply, ephemeral=True)
+        if await _require_plugin(interaction, msg_mgr, "msg"):
+            reply = await msg_mgr.apply_dm_mode(interaction.user, enabled, _bot_tag(client), logger=logger)
+            await interaction.response.send_message(reply, ephemeral=True)
 
     @tree.command(name="settings", description="View your nickname, mute, and DM settings")
     async def slash_settings(interaction: discord.Interaction):
-        if msg_mgr is None:
-            await interaction.response.send_message("`msg` plugin is unavailable.", ephemeral=True)
-            return
-        await interaction.response.send_message(
-            msg_mgr.build_settings_text(interaction.user.id, _bot_tag(client)),
-            ephemeral=True,
-        )
+        if await _require_plugin(interaction, msg_mgr, "msg"):
+            await interaction.response.send_message(
+                msg_mgr.build_settings_text(interaction.user.id, _bot_tag(client)),
+                ephemeral=True,
+            )
 
     @tree.command(name="ping", description="Check bot responsiveness and latency")
     async def slash_ping(interaction: discord.Interaction):
-        text = cmd_mgr.build_ping_text(client) if cmd_mgr else "Pong!"
-        await interaction.response.send_message(text)
+        await interaction.response.send_message(cmd_mgr.build_ping_text(client) if cmd_mgr else "Pong!")
 
     @tree.command(name="invite", description="Get the bot invite link")
     async def slash_invite(interaction: discord.Interaction):
-        if cmd_mgr is None:
-            await interaction.response.send_message("`commands` plugin is unavailable.", ephemeral=True)
-            return
-        await interaction.response.send_message(f"**Invite Bot:** {cmd_mgr.build_invite_url()}", ephemeral=True)
+        if await _require_plugin(interaction, cmd_mgr, "commands"):
+            await interaction.response.send_message(f"**Invite Bot:** {cmd_mgr.build_invite_url()}", ephemeral=True)
 
     @tree.command(name="help", description="Show all bot commands and post tracking format")
     async def slash_help(interaction: discord.Interaction):
-        if cmd_mgr is None:
-            await interaction.response.send_message("`commands` plugin is unavailable.", ephemeral=True)
+        if await _require_plugin(interaction, cmd_mgr, "commands"):
+            embed, view = cmd_mgr.build_help_payload(_bot_tag(client), author_id=interaction.user.id)
+            await interaction.response.send_message(embed=embed, view=view)
+
+
+def _register_admin_commands(tree: app_commands.CommandTree) -> None:
+    @tree.command(name="set_channel", description="Restrict all bot commands to a specific channel")
+    @app_commands.describe(channel="Channel where bot commands are allowed (defaults to current)")
+    async def slash_set_channel(interaction: discord.Interaction, channel: discord.TextChannel | None = None):
+        if not await _require_admin_guild(interaction):
             return
-        embed, view = cmd_mgr.build_help_payload(_bot_tag(client), author_id=interaction.user.id)
-        await interaction.response.send_message(embed=embed, view=view)
+        target = channel.id if channel is not None else interaction.channel_id
+        db.set_guild_bot_channel(str(interaction.guild.id), str(target))
+        await interaction.response.send_message(f"All bot commands are now restricted to <#{target}>.", ephemeral=True)
+
+    @tree.command(name="clear_channel", description="Allow bot commands in all server channels")
+    async def slash_clear_channel(interaction: discord.Interaction):
+        if not await _require_admin_guild(interaction):
+            return
+        db.set_guild_bot_channel(str(interaction.guild.id), "")
+        await interaction.response.send_message("Command channel restriction cleared.", ephemeral=True)
+
+    @tree.command(name="set_role", description="Set the verifier role tagged on new posts (omit to reset to Admin)")
+    @app_commands.describe(role="Role to tag and allow verifying posts")
+    async def slash_set_role(interaction: discord.Interaction, role: discord.Role | None = None):
+        if not await _require_admin_guild(interaction):
+            return
+        if role is None:
+            db.set_guild_verify_role(str(interaction.guild.id), "")
+            await interaction.response.send_message("Verifier role cleared. Using default Admin role.", ephemeral=True)
+            return
+        db.set_guild_verify_role(str(interaction.guild.id), str(role.id))
+        await interaction.response.send_message(f"Verifier role set to {role.mention}.", ephemeral=True)
+
+    @tree.command(name="set_verified_emoji", description="Set the verified tick emoji reaction (omit or 'clear' for default)")
+    @app_commands.describe(emoji="Emoji or custom server emoji string")
+    async def slash_set_verified_emoji(interaction: discord.Interaction, emoji: str | None = None):
+        if not await _require_admin_guild(interaction):
+            return
+        cleaned = (emoji or "").strip()
+        if not cleaned or cleaned.lower() in ("clear", "reset", "default"):
+            db.set_guild_verified_emoji(str(interaction.guild.id), "")
+            await interaction.response.send_message("Verified reaction emoji reset to default.", ephemeral=True)
+            return
+        db.set_guild_verified_emoji(str(interaction.guild.id), cleaned)
+        await interaction.response.send_message(f"Verified reaction emoji set to {cleaned}.", ephemeral=True)
+
+    @tree.command(name="server_settings", description="View this server's command channel, verifier role, and reaction settings")
+    async def slash_server_settings(interaction: discord.Interaction):
+        if await _require_plugin(interaction, cmd_mgr, "commands"):
+            await interaction.response.send_message(cmd_mgr.build_server_settings_text(interaction.guild), ephemeral=True)
+
+
+def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.CommandTree:
+    """Register all slash commands on a CommandTree bound to client."""
+    tree = _ArchyTree(client)
+    _register_profile_commands(tree, client, logger=logger)
+    _register_tracking_commands(tree, client, logger=logger)
+    _register_message_and_utility_commands(tree, client, logger=logger)
+    _register_admin_commands(tree)
 
     @tree.error
     async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+        if isinstance(error, app_commands.CheckFailure) and interaction.response.is_done():
+            return
         if logger:
             logger.error(f"slash: command error: {error}")
         msg = f"Command failed: {error}"

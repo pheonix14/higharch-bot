@@ -1,14 +1,10 @@
 import discord
 
-try:
-    import card
-except ImportError:
-    card = None
+from _utils import is_set as _is_set
+from _utils import optional_import
 
-try:
-    import db
-except ImportError:
-    db = None
+card = optional_import("card")
+db = optional_import("db")
 
 
 def _display_name(user: dict) -> str:
@@ -34,18 +30,21 @@ def build_profile_text(target_id: str | int, bot_mention: str = "@bot", is_self:
     if err:
         return err
 
-    nick = (user.get("nickname") or "").strip() or "(Not set)"
+    nick = (user.get("nickname") or "").strip()
     delivery = "DM" if user.get("dm_mode") else "Server Channel"
     updates = "Muted" if user.get("updates_muted") else "Active"
-    return (
-        f"**Profile - {_display_name(user)}**\n"
-        f"- **Name:** {user['name']}\n"
-        f"- **Nickname:** {nick}\n"
-        f"- **Unique ID:** `{user['unique_id']}`\n"
-        f"- **College:** {user['college']}\n"
-        f"- **Course:** {user['course']}\n"
-        f"- **Updates:** {updates} | **Delivery:** {delivery}"
-    )
+    lines = [f"**Profile - {_display_name(user)}**"]
+    if _is_set(nick):
+        lines.append(f"- **Nickname:** {nick}")
+    else:
+        lines.append(f"- **Name:** {user['name']}")
+    lines.append(f"- **Unique ID:** `{user['unique_id']}`")
+    if _is_set(user.get("college")):
+        lines.append(f"- **College:** {user['college']}")
+    if _is_set(user.get("course")):
+        lines.append(f"- **Course:** {user['course']}")
+    lines.append(f"- **Updates:** {updates} | **Delivery:** {delivery}")
+    return "\n".join(lines)
 
 
 def build_status_text(target_id: str | int, bot_mention: str = "@bot") -> str:
@@ -85,7 +84,7 @@ def build_profile_card_embed(discord_user, bot_mention: str = "@bot", is_self: b
         return err, None
 
     rank, total = db.get_rank(str(discord_user.id))
-    nick = (user.get("nickname") or "").strip() or "(Not set)"
+    nick = (user.get("nickname") or "").strip()
     embed = discord.Embed(
         title=f"{_display_name(user)} - Profile Card",
         color=discord.Color.blurple(),
@@ -95,11 +94,15 @@ def build_profile_card_embed(discord_user, bot_mention: str = "@bot", is_self: b
     embed.add_field(name="Unique ID", value=f"`{user['unique_id']}`", inline=True)
     embed.add_field(name="Rank", value=f"#{rank} / {total}", inline=True)
     embed.add_field(name="XP", value=str(user["xp"]), inline=True)
-    embed.add_field(name="Name", value=user["name"], inline=True)
-    embed.add_field(name="Nickname", value=nick, inline=True)
+    if _is_set(nick):
+        embed.add_field(name="Nickname", value=nick, inline=True)
+    else:
+        embed.add_field(name="Name", value=user["name"], inline=True)
     embed.add_field(name="Tracked Posts", value=str(user["posts_count"]), inline=True)
-    embed.add_field(name="College", value=user["college"], inline=True)
-    embed.add_field(name="Course", value=user["course"], inline=True)
+    if _is_set(user.get("college")):
+        embed.add_field(name="College", value=user["college"], inline=True)
+    if _is_set(user.get("course")):
+        embed.add_field(name="Course", value=user["course"], inline=True)
     embed.add_field(
         name="Delivery",
         value=f"{'DM' if user.get('dm_mode') else 'Server'} ({'Muted' if user.get('updates_muted') else 'Active'})",
@@ -185,7 +188,8 @@ def build_posts_text(target_id: str | int, bot_mention: str = "@bot", limit: int
     for p in posts:
         title = p["title"] or "(Untitled)"
         att = f" | {p['attachments_count']} attachment(s)" if p["attachments_count"] else ""
-        lines.append(f"- **{title}**{att} ({p['created_at'][:10]})")
+        status = "Verified" if p.get("verified") else "Pending"
+        lines.append(f"- **{title}** [{status}]{att} ({p['created_at'][:10]})")
     return "\n".join(lines)
 
 

@@ -1,3 +1,5 @@
+"""Multi-font profile card renderer and interactive customization views."""
+
 import io
 import re
 from pathlib import Path
@@ -6,10 +8,10 @@ import aiohttp
 import discord
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-try:
-    import db
-except ImportError:
-    db = None
+from _utils import is_set as _is_set
+from _utils import optional_import
+
+db = optional_import("db")
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets" / "cards"
 CARD_WIDTH = 1000
@@ -84,9 +86,7 @@ def _hex_to_rgb(hex_color: str, fallback: tuple[int, int, int] = (54, 0, 135)) -
 
 
 def resolve_bg(raw: str | None) -> str | None:
-    if not raw:
-        return None
-    token = raw.strip().lower()
+    token = (raw or "").strip().lower()
     if token in ("1", "bg1", "halftone", "dots"):
         return "halftone"
     if token in ("2", "bg2", "ink", "wash", "brush"):
@@ -95,15 +95,13 @@ def resolve_bg(raw: str | None) -> str | None:
 
 
 def resolve_color(raw: str | None) -> str | None:
-    if not raw:
+    token = (raw or "").strip().lower()
+    if not token:
         return None
-    token = raw.strip().lower()
     if token in COLOR_PRESETS:
         return COLOR_PRESETS[token]
     match = HEX_RE.match(token)
-    if match:
-        return f"#{match.group(1).upper()}"
-    return None
+    return f"#{match.group(1).upper()}" if match else None
 
 
 def _load_background(bg_key: str) -> Image.Image:
@@ -129,36 +127,43 @@ async def _fetch_avatar_bytes(discord_user) -> bytes | None:
             async with session.get(url) as resp:
                 if resp.status == 200:
                     return await resp.read()
-    except Exception:
+    except (aiohttp.ClientError, TimeoutError):
         return None
     return None
 
 
-def _make_circular_avatar(avatar_bytes: bytes | None, size: int, initial: str, accent_rgb: tuple[int, int, int]) -> Image.Image:
+def _make_circular_avatar(
+    avatar_bytes: bytes | None,
+    size: int,
+    initial: str,
+    accent_rgb: tuple[int, int, int],
+) -> Image.Image:
     scale = 4
     hi_size = size * scale
+    circle_src = None
     if avatar_bytes:
         try:
             with Image.open(io.BytesIO(avatar_bytes)) as raw:
                 circle_src = ImageOps.fit(raw.convert("RGBA"), (hi_size, hi_size), method=Image.Resampling.LANCZOS)
-        except Exception:
-            avatar_bytes = None
+        except OSError:
+            circle_src = None
 
-    if not avatar_bytes:
+    if circle_src is None:
         circle_src = Image.new("RGBA", (hi_size, hi_size), (*accent_rgb, 255))
         draw = ImageDraw.Draw(circle_src)
         font = _load_font("display", int(hi_size * 0.45))
         draw.text((hi_size // 2, hi_size // 2), initial.upper(), fill=(255, 255, 255, 255), font=font, anchor="mm")
 
     mask = Image.new("L", (hi_size, hi_size), 0)
-    mask_draw = ImageDraw.Draw(mask)
-    mask_draw.ellipse((0, 0, hi_size - 1, hi_size - 1), fill=255)
+    ImageDraw.Draw(mask).ellipse((0, 0, hi_size - 1, hi_size - 1), fill=255)
     circle_src.putalpha(mask)
 
     ring_pad = 4 * scale
     out_hi = Image.new("RGBA", (hi_size + ring_pad * 2, hi_size + ring_pad * 2), (0, 0, 0, 0))
-    out_draw = ImageDraw.Draw(out_hi)
-    out_draw.ellipse((0, 0, hi_size + ring_pad * 2 - 1, hi_size + ring_pad * 2 - 1), fill=(255, 255, 255, 240))
+    ImageDraw.Draw(out_hi).ellipse(
+        (0, 0, hi_size + ring_pad * 2 - 1, hi_size + ring_pad * 2 - 1),
+        fill=(255, 255, 255, 240),
+    )
     out_hi.paste(circle_src, (ring_pad, ring_pad), circle_src)
     return out_hi.resize((size + 8, size + 8), Image.Resampling.LANCZOS)
 
@@ -166,28 +171,41 @@ def _make_circular_avatar(avatar_bytes: bytes | None, size: int, initial: str, a
 def _draw_gradient_pill(canvas: Image.Image, box: tuple[int, int, int, int], color_rgb: tuple[int, int, int]) -> None:
     x0, y0, x1, y1 = box
     w, h = x1 - x0, y1 - y0
-    left_rgb = (max(10, int(color_rgb[0] * 0.42)), max(5, int(color_rgb[1] * 0.32)), max(15, int(color_rgb[2] * 0.42)))
+    left_rgb = (
+        max(10, int(color_rgb[0] * 0.42)),
+        max(5, int(color_rgb[1] * 0.32)),
+        max(15, int(color_rgb[2] * 0.42)),
+    )
 
-    grad = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    px = grad.load()
-    for x in range(w):
-        t = x / max(1, w - 1)
-        r = int(left_rgb[0] + (color_rgb[0] - left_rgb[0]) * t)
-        g = int(left_rgb[1] + (color_rgb[1] - left_rgb[1]) * t)
-        b = int(left_rgb[2] + (color_rgb[2] - left_rgb[2]) * t)
-        for y in range(h):
-            px[x, y] = (r, g, b, 245)
+    # Build a 1-row gradient strip and stretch vertically for fast rendering.
+    strip = Image.new("RGBA", (w, 1))
+    strip.putdata([
+        (
+            int(left_rgb[0] + (color_rgb[0] - left_rgb[0]) * (x / max(1, w - 1))),
+            int(left_rgb[1] + (color_rgb[1] - left_rgb[1]) * (x / max(1, w - 1))),
+            int(left_rgb[2] + (color_rgb[2] - left_rgb[2]) * (x / max(1, w - 1))),
+            245,
+        )
+        for x in range(w)
+    ])
+    grad = strip.resize((w, h), Image.Resampling.NEAREST)
 
     scale = 4
     mask_hi = Image.new("L", (w * scale, h * scale), 0)
-    mask_draw = ImageDraw.Draw(mask_hi)
-    mask_draw.rounded_rectangle((0, 0, w * scale - 1, h * scale - 1), radius=(h // 2) * scale, fill=255)
-    mask = mask_hi.resize((w, h), Image.Resampling.LANCZOS)
-    grad.putalpha(mask)
+    ImageDraw.Draw(mask_hi).rounded_rectangle(
+        (0, 0, w * scale - 1, h * scale - 1),
+        radius=(h // 2) * scale,
+        fill=255,
+    )
+    grad.putalpha(mask_hi.resize((w, h), Image.Resampling.LANCZOS))
 
     canvas.paste(grad, (x0, y0), grad)
-    border_draw = ImageDraw.Draw(canvas)
-    border_draw.rounded_rectangle((x0, y0, x1 - 1, y1 - 1), radius=h // 2, outline=(230, 224, 248, 240), width=3)
+    ImageDraw.Draw(canvas).rounded_rectangle(
+        (x0, y0, x1 - 1, y1 - 1),
+        radius=h // 2,
+        outline=(230, 224, 248, 240),
+        width=3,
+    )
 
 
 def _draw_glass_panel(
@@ -199,7 +217,11 @@ def _draw_glass_panel(
 ) -> None:
     x0, y0, x1, y1 = box
     w, h = x1 - x0, y1 - y0
-    panel_rgb = (max(14, int(tint_rgb[0] * 0.25)), max(10, int(tint_rgb[1] * 0.2)), max(20, int(tint_rgb[2] * 0.3)))
+    panel_rgb = (
+        max(14, int(tint_rgb[0] * 0.25)),
+        max(10, int(tint_rgb[1] * 0.2)),
+        max(20, int(tint_rgb[2] * 0.3)),
+    )
 
     overlay = Image.new("RGBA", (w, h), (*panel_rgb, alpha))
     scale = 4
@@ -217,7 +239,14 @@ def _draw_glass_panel(
     ImageDraw.Draw(canvas).rounded_rectangle((x0, y0, x1 - 1, y1 - 1), radius=radius, outline=border_col, width=2)
 
 
-def _fit_text(draw: ImageDraw.ImageDraw, text: str, role: str, max_size: int, min_size: int, max_width: int) -> ImageFont.ImageFont:
+def _fit_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    role: str,
+    max_size: int,
+    min_size: int,
+    max_width: int,
+) -> ImageFont.ImageFont:
     size = max_size
     font = _load_font(role, size)
     while size > min_size:
@@ -238,29 +267,17 @@ def _truncate_to_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.Ima
     return trimmed + "..."
 
 
-async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
-    """Render the complete stylish multi-font profile card PNG with all details inside."""
-    bg_key = user_record.get("card_bg") or "ink"
-    pill_hex = user_record.get("card_color") or "#360087"
-    code_hex = user_record.get("card_code_color") or "#111111"
-
-    pill_rgb = _hex_to_rgb(pill_hex, (54, 0, 135))
-    code_rgb = _hex_to_rgb(code_hex, (17, 17, 17))
-    accent_light = (
-        min(255, int(pill_rgb[0] * 0.55) + 125),
-        min(255, int(pill_rgb[1] * 0.55) + 115),
-        min(255, int(pill_rgb[2] * 0.55) + 140),
-        255,
-    )
-
-    canvas = _load_background(bg_key)
-
+def _draw_header(
+    canvas: Image.Image,
+    avatar_bytes: bytes | None,
+    user_record: dict,
+    pill_rgb: tuple[int, int, int],
+    accent_light: tuple[int, int, int, int],
+) -> None:
     display_name = db.get_display_name(user_record) if db and hasattr(db, "get_display_name") else user_record["name"]
-    avatar_bytes = await _fetch_avatar_bytes(discord_user)
     pfp_img = _make_circular_avatar(avatar_bytes, size=156, initial=display_name[:1] or "U", accent_rgb=pill_rgb)
     canvas.paste(pfp_img, (48, 34), pfp_img)
 
-    # Top-right gradient name pill
     pill_box = (238, 52, 952, 166)
     _draw_gradient_pill(canvas, pill_box, pill_rgb)
 
@@ -269,15 +286,13 @@ async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
     name_font = _fit_text(draw, display_name, "display", max_size=46, min_size=22, max_width=(pill_box[2] - pill_box[0]) - 64)
     draw.text((pill_cx, 96), display_name, fill=(255, 255, 255, 255), font=name_font, anchor="mm")
 
-    # Italic tagline inside pill (shows real name if nickname set, or level + delivery)
     level = (user_record.get("xp", 0) // 50) + 1
-    nick_val = (user_record.get("nickname") or "").strip()
-    subtitle = f"{user_record['name']}  |  Level {level}" if nick_val else f"Level {level}  |  Higharch Member"
     sub_font = _load_font("italic", 19)
-    draw.text((pill_cx, 138), subtitle, fill=accent_light, font=sub_font, anchor="mm")
+    draw.text((pill_cx, 138), f"Level {level}  |  Higharch Member", fill=accent_light, font=sub_font, anchor="mm")
 
-    # Center hero Unique ID ("code") in crisp bold monospace font
-    unique_id = user_record["unique_id"]
+
+def _draw_unique_id(canvas: Image.Image, unique_id: str, code_rgb: tuple[int, int, int]) -> None:
+    draw = ImageDraw.Draw(canvas)
     code_font = _load_font("code", 84)
     luminance = (0.299 * code_rgb[0]) + (0.587 * code_rgb[1]) + (0.114 * code_rgb[2])
     stroke_rgb = (248, 248, 248, 225) if luminance < 128 else (18, 18, 18, 225)
@@ -291,7 +306,13 @@ async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
         stroke_fill=stroke_rgb,
     )
 
-    # Bottom Row 1: 3 metric glass pills (RANK, XP, TRACKED POSTS)
+
+def _draw_metrics_row(
+    canvas: Image.Image,
+    user_record: dict,
+    pill_rgb: tuple[int, int, int],
+    accent_light: tuple[int, int, int, int],
+) -> None:
     rank, total = db.get_rank(user_record["discord_id"]) if db else (1, 1)
     metrics = [
         ("RANK", f"#{rank} / {total}"),
@@ -313,20 +334,30 @@ async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
         draw.text((cx, y_top + 22), lbl, fill=accent_light, font=label_font, anchor="mm")
         draw.text((cx, y_top + 56), val, fill=(255, 255, 255, 255), font=metric_val_font, anchor="mm")
 
-    # Bottom Row 2: Wide glass bar with Name, Nickname, College, Course, Delivery
+
+def _draw_info_bar(
+    canvas: Image.Image,
+    user_record: dict,
+    pill_rgb: tuple[int, int, int],
+    accent_light: tuple[int, int, int, int],
+) -> None:
     info_box = (48, 428, 952, 522)
     _draw_glass_panel(canvas, info_box, radius=20, tint_rgb=pill_rgb, alpha=220)
     draw = ImageDraw.Draw(canvas)
 
+    nick_val = (user_record.get("nickname") or "").strip()
     delivery = f"{'DM' if user_record.get('dm_mode') else 'Server'} ({'Muted' if user_record.get('updates_muted') else 'Active'})"
-    info_items = [
-        ("NAME", user_record.get("name", "-")),
-        ("NICKNAME", nick_val or "(Not set)"),
-        ("COLLEGE", user_record.get("college", "-")),
-        ("COURSE", user_record.get("course", "-")),
+    identity_item = ("NICKNAME", nick_val) if _is_set(nick_val) else ("NAME", user_record.get("name"))
+    candidates = [
+        identity_item,
+        ("COLLEGE", user_record.get("college")),
+        ("COURSE", user_record.get("course")),
         ("DELIVERY", delivery),
     ]
-    col_w = (info_box[2] - info_box[0]) // len(info_items)
+    info_items = [(lbl, str(val).strip()) for lbl, val in candidates if _is_set(val)]
+
+    col_w = (info_box[2] - info_box[0]) // max(1, len(info_items))
+    label_font = _load_font("label", 15)
     val_font = _load_font("value", 20)
     for idx, (lbl, val) in enumerate(info_items):
         col_x0 = info_box[0] + idx * col_w
@@ -334,8 +365,28 @@ async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
         if idx > 0:
             draw.line([(col_x0, info_box[1] + 18), (col_x0, info_box[3] - 18)], fill=(255, 255, 255, 45), width=1)
         draw.text((cx, info_box[1] + 26), lbl, fill=accent_light, font=label_font, anchor="mm")
-        fitted_val = _truncate_to_width(draw, str(val), val_font, col_w - 20)
+        fitted_val = _truncate_to_width(draw, val, val_font, col_w - 20)
         draw.text((cx, info_box[1] + 62), fitted_val, fill=(255, 255, 255, 255), font=val_font, anchor="mm")
+
+
+async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
+    """Render the multi-font profile card PNG with all details printed inside."""
+    pill_rgb = _hex_to_rgb(user_record.get("card_color") or "#360087", (54, 0, 135))
+    code_rgb = _hex_to_rgb(user_record.get("card_code_color") or "#111111", (17, 17, 17))
+    accent_light = (
+        min(255, int(pill_rgb[0] * 0.55) + 125),
+        min(255, int(pill_rgb[1] * 0.55) + 115),
+        min(255, int(pill_rgb[2] * 0.55) + 140),
+        255,
+    )
+
+    canvas = _load_background(user_record.get("card_bg") or "ink")
+    avatar_bytes = await _fetch_avatar_bytes(discord_user)
+
+    _draw_header(canvas, avatar_bytes, user_record, pill_rgb, accent_light)
+    _draw_unique_id(canvas, user_record["unique_id"], code_rgb)
+    _draw_metrics_row(canvas, user_record, pill_rgb, accent_light)
+    _draw_info_bar(canvas, user_record, pill_rgb, accent_light)
 
     out = io.BytesIO()
     canvas.convert("RGB").save(out, format="PNG")
@@ -438,8 +489,9 @@ class PCCView(discord.ui.View):
             return
         await interaction.response.defer(ephemeral=True)
         buf = await render_profile_card(interaction.user, user)
+        bg_name = CARD_BACKGROUNDS.get(user.get("card_bg", "ink"), ("Ink Wash", ""))[0]
         await interaction.followup.send(
-            content=f"Preview (`{CARD_BACKGROUNDS.get(user.get('card_bg', 'ink'), ('Ink Wash', ''))[0]}` | `{user.get('card_color', '#360087')}`)",
+            content=f"Preview (`{bg_name}` | `{user.get('card_color', '#360087')}`)",
             file=discord.File(buf, filename="profile_card.png"),
             ephemeral=True,
         )
@@ -459,15 +511,17 @@ class PCCView(discord.ui.View):
             return
         hex_val = COLOR_PRESETS[select.values[0]]
         db.set_card_prefs(str(self.target_user_id), color=hex_val)
-        await interaction.response.send_message(f"Profile card pill color set to **{select.values[0]}** (`{hex_val}`).", ephemeral=True)
+        await interaction.response.send_message(
+            f"Profile card pill color set to **{select.values[0]}** (`{hex_val}`).",
+            ephemeral=True,
+        )
 
 
 def apply_pcc_args(discord_id: str | int, args_text: str) -> tuple[str | None, str]:
     """Parse pcc arguments (e.g. '1', 'halftone', '2', 'ink', 'blue', '#360087', or '1 blue')."""
-    tokens = args_text.strip().split()
     new_bg = None
     new_color = None
-    for tok in tokens:
+    for tok in args_text.strip().split():
         if tok.lower() in ("bg", "background", "color"):
             continue
         maybe_bg = resolve_bg(tok)

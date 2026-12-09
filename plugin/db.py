@@ -1,9 +1,33 @@
+"""SQLite storage layer for users, posts, and per-server settings."""
+
 from contextlib import contextmanager
-import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+import sqlite3
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data.db"
+
+_USER_MIGRATIONS = {
+    "nickname": "TEXT NOT NULL DEFAULT ''",
+    "updates_muted": "INTEGER NOT NULL DEFAULT 0",
+    "dm_mode": "INTEGER NOT NULL DEFAULT 0",
+    "card_bg": "TEXT NOT NULL DEFAULT 'ink'",
+    "card_color": "TEXT NOT NULL DEFAULT '#360087'",
+    "card_code_color": "TEXT NOT NULL DEFAULT '#111111'",
+}
+
+_POST_MIGRATIONS = {
+    "title": "TEXT NOT NULL DEFAULT ''",
+    "attachments_count": "INTEGER NOT NULL DEFAULT 0",
+    "guild_id": "TEXT NOT NULL DEFAULT ''",
+    "message_id": "TEXT NOT NULL DEFAULT ''",
+    "verified": "INTEGER NOT NULL DEFAULT 0",
+    "verified_by": "TEXT NOT NULL DEFAULT ''",
+    "verified_at": "TEXT",
+}
+
+_ALLOWED_GUILD_COLUMNS = frozenset({"bot_channel_id", "verify_role_id", "verified_emoji"})
+_ALLOWED_CARD_COLUMNS = frozenset({"card_bg", "card_color", "card_code_color"})
 
 
 @contextmanager
@@ -20,7 +44,15 @@ def _connect():
         conn.close()
 
 
+def _ensure_columns(conn: sqlite3.Connection, table: str, migrations: dict[str, str]) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    for column, ddl in migrations.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def init_db() -> None:
+    """Create database tables and apply any missing column migrations."""
     with _connect() as conn:
         conn.execute(
             """
@@ -43,19 +75,7 @@ def init_db() -> None:
             )
             """
         )
-        user_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
-        if "nickname" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
-        if "updates_muted" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN updates_muted INTEGER NOT NULL DEFAULT 0")
-        if "dm_mode" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN dm_mode INTEGER NOT NULL DEFAULT 0")
-        if "card_bg" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN card_bg TEXT NOT NULL DEFAULT 'ink'")
-        if "card_color" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN card_color TEXT NOT NULL DEFAULT '#360087'")
-        if "card_code_color" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN card_code_color TEXT NOT NULL DEFAULT '#111111'")
+        _ensure_columns(conn, "users", _USER_MIGRATIONS)
 
         conn.execute(
             """
@@ -67,22 +87,32 @@ def init_db() -> None:
                 content TEXT NOT NULL,
                 attachments_count INTEGER NOT NULL DEFAULT 0,
                 channel_id TEXT NOT NULL,
+                guild_id TEXT NOT NULL DEFAULT '',
+                message_id TEXT NOT NULL DEFAULT '',
+                verified INTEGER NOT NULL DEFAULT 0,
+                verified_by TEXT NOT NULL DEFAULT '',
+                verified_at TEXT,
                 created_at TEXT NOT NULL
             )
             """
         )
-        post_cols = {row["name"] for row in conn.execute("PRAGMA table_info(posts)").fetchall()}
-        if "title" not in post_cols:
-            conn.execute("ALTER TABLE posts ADD COLUMN title TEXT NOT NULL DEFAULT ''")
-        if "attachments_count" not in post_cols:
-            conn.execute("ALTER TABLE posts ADD COLUMN attachments_count INTEGER NOT NULL DEFAULT 0")
+        _ensure_columns(conn, "posts", _POST_MIGRATIONS)
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS guild_settings (
+                guild_id TEXT PRIMARY KEY,
+                bot_channel_id TEXT NOT NULL DEFAULT '',
+                verify_role_id TEXT NOT NULL DEFAULT '',
+                verified_emoji TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
 
 
 def get_user(discord_id: str) -> dict | None:
     with _connect() as conn:
-        row = conn.execute(
-            "SELECT * FROM users WHERE discord_id = ?", (str(discord_id),)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM users WHERE discord_id = ?", (str(discord_id),)).fetchone()
         return dict(row) if row else None
 
 
@@ -94,9 +124,7 @@ def get_user_by_uid(unique_id: str) -> dict | None:
         return dict(row) if row else None
 
 
-def create_user(
-    discord_id: str, unique_id: str, name: str, college: str, course: str
-) -> dict:
+def create_user(discord_id: str, unique_id: str, name: str, college: str, course: str) -> dict:
     now = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
         conn.execute(
@@ -111,10 +139,7 @@ def create_user(
 
 def set_nickname(discord_id: str, nickname: str) -> None:
     with _connect() as conn:
-        conn.execute(
-            "UPDATE users SET nickname = ? WHERE discord_id = ?",
-            (nickname.strip(), str(discord_id)),
-        )
+        conn.execute("UPDATE users SET nickname = ? WHERE discord_id = ?", (nickname.strip(), str(discord_id)))
 
 
 def set_updates_muted(discord_id: str, muted: bool) -> None:
@@ -144,24 +169,15 @@ def set_card_prefs(
     color: str | None = None,
     code_color: str | None = None,
 ) -> None:
-    updates = []
-    params = []
-    if bg is not None:
-        updates.append("card_bg = ?")
-        params.append(bg)
-    if color is not None:
-        updates.append("card_color = ?")
-        params.append(color)
-    if code_color is not None:
-        updates.append("card_code_color = ?")
-        params.append(code_color)
-    if not updates:
+    candidates = {"card_bg": bg, "card_color": color, "card_code_color": code_color}
+    fields = {k: v for k, v in candidates.items() if v is not None and k in _ALLOWED_CARD_COLUMNS}
+    if not fields:
         return
-    params.append(str(discord_id))
+    assignments = ", ".join(f"{col} = ?" for col in fields)
     with _connect() as conn:
         conn.execute(
-            f"UPDATE users SET {', '.join(updates)} WHERE discord_id = ?",
-            tuple(params),
+            f"UPDATE users SET {assignments} WHERE discord_id = ?",
+            (*fields.values(), str(discord_id)),
         )
 
 
@@ -172,26 +188,71 @@ def record_post(
     channel_id: str,
     title: str = "",
     attachments_count: int = 0,
-) -> None:
+    guild_id: str = "",
+    message_id: str = "",
+) -> int:
     now = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
-        conn.execute(
+        cur = conn.execute(
             """
-            INSERT INTO posts (discord_id, unique_id, title, content, attachments_count, channel_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO posts (
+                discord_id, unique_id, title, content, attachments_count,
+                channel_id, guild_id, message_id, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (str(discord_id), unique_id, title[:200], content[:2000], int(attachments_count), str(channel_id), now),
+            (
+                str(discord_id),
+                unique_id,
+                title[:200],
+                content[:2000],
+                int(attachments_count),
+                str(channel_id),
+                str(guild_id or ""),
+                str(message_id or ""),
+                now,
+            ),
         )
         conn.execute(
             """
             UPDATE users
-            SET xp = xp + 10,
-                posts_count = posts_count + 1,
-                last_post_at = ?
+            SET xp = xp + 10, posts_count = posts_count + 1, last_post_at = ?
             WHERE discord_id = ?
             """,
             (now, str(discord_id)),
         )
+        return int(cur.lastrowid)
+
+
+def set_post_message_id(post_id: int, message_id: str) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE posts SET message_id = ? WHERE id = ?", (str(message_id), int(post_id)))
+
+
+def get_post_by_message_id(message_id: str) -> dict | None:
+    if not message_id:
+        return None
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM posts WHERE message_id = ? ORDER BY id DESC LIMIT 1",
+            (str(message_id),),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def verify_post(post_id: int, verified_by: str) -> bool:
+    """Atomically mark a pending post as verified; returns False if already verified."""
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        cur = conn.execute(
+            """
+            UPDATE posts
+            SET verified = 1, verified_by = ?, verified_at = ?
+            WHERE id = ? AND verified = 0
+            """,
+            (str(verified_by), now, int(post_id)),
+        )
+        return cur.rowcount > 0
 
 
 def get_rank(discord_id: str) -> tuple[int, int]:
@@ -209,11 +270,7 @@ def get_rank(discord_id: str) -> tuple[int, int]:
 def get_leaderboard(limit: int = 10) -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
-            """
-            SELECT * FROM users
-            ORDER BY xp DESC, posts_count DESC, created_at ASC
-            LIMIT ?
-            """,
+            "SELECT * FROM users ORDER BY xp DESC, posts_count DESC, created_at ASC LIMIT ?",
             (int(limit),),
         ).fetchall()
         return [dict(r) for r in rows]
@@ -222,15 +279,49 @@ def get_leaderboard(limit: int = 10) -> list[dict]:
 def get_user_posts(discord_id: str, limit: int = 5) -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
-            """
-            SELECT * FROM posts
-            WHERE discord_id = ?
-            ORDER BY id DESC
-            LIMIT ?
-            """,
+            "SELECT * FROM posts WHERE discord_id = ? ORDER BY id DESC LIMIT ?",
             (str(discord_id), int(limit)),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def get_guild_settings(guild_id: str) -> dict:
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM guild_settings WHERE guild_id = ?", (str(guild_id),)).fetchone()
+        if row:
+            return dict(row)
+    return {
+        "guild_id": str(guild_id),
+        "bot_channel_id": "",
+        "verify_role_id": "",
+        "verified_emoji": "",
+    }
+
+
+def _upsert_guild_setting(guild_id: str, column: str, value: str) -> None:
+    if column not in _ALLOWED_GUILD_COLUMNS:
+        raise ValueError(f"Unsupported guild setting column: {column}")
+    with _connect() as conn:
+        conn.execute(
+            f"""
+            INSERT INTO guild_settings (guild_id, {column})
+            VALUES (?, ?)
+            ON CONFLICT(guild_id) DO UPDATE SET {column} = excluded.{column}
+            """,
+            (str(guild_id), str(value)),
+        )
+
+
+def set_guild_bot_channel(guild_id: str, channel_id: str) -> None:
+    _upsert_guild_setting(guild_id, "bot_channel_id", channel_id)
+
+
+def set_guild_verify_role(guild_id: str, role_id: str) -> None:
+    _upsert_guild_setting(guild_id, "verify_role_id", role_id)
+
+
+def set_guild_verified_emoji(guild_id: str, emoji: str) -> None:
+    _upsert_guild_setting(guild_id, "verified_emoji", emoji)
 
 
 def run(logger=None) -> None:

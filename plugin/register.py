@@ -4,10 +4,10 @@ import string
 
 import discord
 
-try:
-    import db
-except ImportError:
-    db = None
+from _utils import bot_mention as _get_bot_mention
+from _utils import optional_import
+
+db = optional_import("db")
 
 _active_registrations: set[str] = set()
 
@@ -131,38 +131,7 @@ async def handle_register_interaction(interaction: discord.Interaction, logger=N
     await interaction.response.send_modal(RegisterModal(interaction.user.id, logger=logger))
 
 
-async def handle_register(bot, message, logger=None) -> None:
-    if db is None:
-        await message.reply("Registration unavailable (`db.py` is not loaded).")
-        return
-
-    bot_user = getattr(bot, "user", None)
-    bot_mention = bot_user.mention if bot_user is not None and hasattr(bot_user, "mention") else "@bot"
-
-    user_id = str(message.author.id)
-    existing = db.get_user(user_id)
-    if existing:
-        await message.reply(
-            f"You are already registered!\n"
-            f"**Unique ID:** `{existing['unique_id']}`\n"
-            f"**Name:** {existing['name']}"
-        )
-        return
-
-    if is_registering(user_id):
-        await message.reply("You already have an active registration in progress.")
-        return
-
-    # Without Message Content Intent in guild channels, plain replies arrive empty; use a Modal button.
-    has_msg_content = bool(getattr(getattr(bot, "intents", None), "message_content", False))
-    is_dm = isinstance(message.channel, discord.DMChannel)
-    if not has_msg_content and not is_dm:
-        await message.reply(
-            "Click below to enter your **Name**, **College**, and **Course**:",
-            view=RegisterView(message.author.id, bot_mention=bot_mention, logger=logger),
-        )
-        return
-
+async def _collect_qa_answers(bot, message, tag: str) -> dict[str, str] | None:
     def check(m):
         return (
             m.author.id == message.author.id
@@ -175,21 +144,51 @@ async def handle_register(bot, message, logger=None) -> None:
         ("college", "What is your **College** name?"),
         ("course", "What is your **Course**?"),
     ]
-    answers = {}
+    answers: dict[str, str] = {}
+    for key, prompt in questions:
+        await message.channel.send(f"{message.author.mention} {prompt}")
+        try:
+            reply = await bot.wait_for("message", check=check, timeout=60.0)
+            answers[key] = reply.content.strip()
+        except asyncio.TimeoutError:
+            await message.channel.send(f"{message.author.mention} Registration timed out. Run {tag} `register` again.")
+            return None
+    return answers
+
+
+async def handle_register(bot, message, logger=None) -> None:
+    if db is None:
+        await message.reply("Registration unavailable (`db.py` is not loaded).")
+        return
+
+    tag = _get_bot_mention(bot)
+    user_id = str(message.author.id)
+    existing = db.get_user(user_id)
+    if existing:
+        await message.reply(
+            f"You are already registered!\n"
+            f"**Unique ID:** `{existing['unique_id']}`\n"
+            f"**Display Name:** {db.get_display_name(existing)}"
+        )
+        return
+
+    if is_registering(user_id):
+        await message.reply("You already have an active registration in progress.")
+        return
+
+    has_msg_content = bool(getattr(getattr(bot, "intents", None), "message_content", False))
+    if not has_msg_content and not isinstance(message.channel, discord.DMChannel):
+        await message.reply(
+            "Click below to enter your **Name**, **College**, and **Course**:",
+            view=RegisterView(message.author.id, bot_mention=tag, logger=logger),
+        )
+        return
 
     _active_registrations.add(user_id)
     try:
-        for key, prompt in questions:
-            await message.channel.send(f"{message.author.mention} {prompt}")
-            try:
-                reply = await bot.wait_for("message", check=check, timeout=60.0)
-                answers[key] = reply.content.strip()
-            except asyncio.TimeoutError:
-                await message.channel.send(
-                    f"{message.author.mention} Registration timed out. Run {bot_mention} `register` again."
-                )
-                return
-
+        answers = await _collect_qa_answers(bot, message, tag)
+        if not answers:
+            return
         unique_id = _save_registration(
             discord_id=user_id,
             name=answers["name"],
@@ -198,13 +197,7 @@ async def handle_register(bot, message, logger=None) -> None:
             logger=logger,
         )
         await message.channel.send(
-            _format_success(
-                message.author.mention,
-                unique_id,
-                answers["name"],
-                answers["college"],
-                answers["course"],
-            )
+            _format_success(message.author.mention, unique_id, answers["name"], answers["college"], answers["course"])
         )
     finally:
         _active_registrations.discard(user_id)

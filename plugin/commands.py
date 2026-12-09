@@ -1,43 +1,39 @@
+"""Mention command router, help pagination, and server channel/role config."""
+
 import math
+import re
 
 import discord
 
-try:
-    import card
-except ImportError:
-    card = None
+from _utils import bot_mention as _bot_mention
+from _utils import is_guild_admin, optional_import
 
-try:
-    import cred
-except ImportError:
-    cred = None
+card = optional_import("card")
+cred = optional_import("cred")
+db = optional_import("db")
+msg_mgr = optional_import("msg")
+profile = optional_import("profile")
+register = optional_import("register")
+tracker = optional_import("tracker")
 
-try:
-    import msg as msg_mgr
-except ImportError:
-    msg_mgr = None
+CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
+ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
 
-try:
-    import profile
-except ImportError:
-    profile = None
-
-try:
-    import register
-except ImportError:
-    register = None
-
-try:
-    import tracker
-except ImportError:
-    tracker = None
-
-
-def _bot_mention(bot) -> str:
-    user = getattr(bot, "user", None)
-    if user is not None and hasattr(user, "mention"):
-        return user.mention
-    return "@bot"
+_ADMIN_CMD_NAMES = frozenset({"setchannel", "clearchannel", "serversettings", "server_settings", "setrole", "setemoji"})
+_ADMIN_CMD_PREFIXES = ("setchannel ", "setrole ", "setemoji ")
+_MSG_BOOL_FLAGS = {
+    "mute": ("handle_mute", True),
+    "mute updates": ("handle_mute", True),
+    "unmute": ("handle_mute", False),
+    "unmute updates": ("handle_mute", False),
+    "dm on": ("handle_dm_mode", True),
+    "dm": ("handle_dm_mode", True),
+    "set dm": ("handle_dm_mode", True),
+    "route dm": ("handle_dm_mode", True),
+    "dm off": ("handle_dm_mode", False),
+    "set server": ("handle_dm_mode", False),
+    "route server": ("handle_dm_mode", False),
+}
 
 
 def build_invite_url() -> str:
@@ -55,62 +51,95 @@ def build_ping_text(bot) -> str:
     return "Pong!"
 
 
+def check_channel_allowed(
+    guild,
+    channel_id: int | str | None,
+    member=None,
+    is_admin_setup: bool = False,
+) -> str | None:
+    """Return an error string if guild commands are locked to another channel."""
+    if guild is None or db is None:
+        return None
+    bot_channel_id = db.get_guild_settings(str(guild.id)).get("bot_channel_id") or ""
+    if not bot_channel_id or str(channel_id) == bot_channel_id:
+        return None
+    if is_admin_setup and is_guild_admin(member):
+        return None
+    return f"Commands are restricted to <#{bot_channel_id}>. Please run commands there."
+
+
+def build_server_settings_text(guild) -> str:
+    if guild is None:
+        return "Server settings can only be viewed inside a server."
+    if db is None:
+        return "Storage plugin (`db.py`) is unavailable."
+    cfg = db.get_guild_settings(str(guild.id))
+    ch = f"<#{cfg['bot_channel_id']}>" if cfg.get("bot_channel_id") else "All channels (unrestricted)"
+    role = f"<@&{cfg['verify_role_id']}>" if cfg.get("verify_role_id") else "Default (Admin role / Administrators)"
+    emoji = cfg.get("verified_emoji") or "Default check tick"
+    return (
+        f"**Server Settings - {guild.name}**\n"
+        f"- **Command Channel:** {ch}\n"
+        f"- **Verifier Role:** {role}\n"
+        f"- **Verified Reaction:** {emoji}"
+    )
+
+
 def build_help_pages(tag: str = "@bot") -> list[discord.Embed]:
-    pages = [
-        discord.Embed(
-            title="Bot Guide - Overview & Post Format",
-            description=(
-                f"Use `/` slash commands or tag {tag} before a command (example: `/register` or {tag} `register`).\n\n"
-                f"**Tracking Posts Format** (attachments optional, description > 60 chars):\n"
-                f"```\n"
-                f"id: HA-1A2B\n"
-                f"title: Your title\n"
-                f"description: Your detailed description (more than 60 characters)...\n"
-                f"```\n"
-                f"Or submit directly with `/post`."
-            ),
-            color=discord.Color.blurple(),
+    sections = [
+        (
+            "Bot Guide - Overview & Post Format",
+            f"Use `/` slash commands or tag {tag} before a command (example: `/register` or {tag} `register`).\n\n"
+            "**Tracking Posts Format** (attachments optional, description > 60 chars):\n"
+            "```\n"
+            "id: HA-1A2B\n"
+            "title: Your title\n"
+            "description: Your detailed description (more than 60 characters)...\n"
+            "```\n"
+            "Admins / verifier role can click the tick reaction on a post to mark it verified.",
         ),
-        discord.Embed(
-            title="Bot Guide - Profile & Custom Cards",
-            description=(
-                f"- `/register` | {tag} `register` - Register and get a Unique ID\n"
-                f"- `/profile` | {tag} `profile` - View your profile\n"
-                f"- `/status` | {tag} `status` - Account and last post status\n"
-                f"- `/progress` | {tag} `progress` - Tracked posts, XP, and level\n"
-                f"- `/profile_card` | {tag} `profile card` - Visual PNG profile card\n"
-                f"- `/pcc` | {tag} `pcc` - Customize card background and colors"
-            ),
-            color=discord.Color.blurple(),
+        (
+            "Bot Guide - Profile & Custom Cards",
+            f"- `/register` | {tag} `register` - Register and get a Unique ID\n"
+            f"- `/p` | `/profile` | {tag} `p` - View your profile\n"
+            f"- `/status` | {tag} `status` - Account and last post status\n"
+            f"- `/pr` | `/progress` | {tag} `pr` - Tracked posts, XP, and level\n"
+            f"- `/pc` | `/profile_card` | {tag} `pc` - Visual PNG profile card\n"
+            f"- `/pcc` | {tag} `pcc` - Customize card background and colors",
         ),
-        discord.Embed(
-            title="Bot Guide - Tracking & Leaderboard",
-            description=(
-                f"- `/post` - Submit tracked post (description > 60 chars)\n"
-                f"- `/posts` | {tag} `posts` - View your recent tracked posts\n"
-                f"- `/rank` | {tag} `rank` - View your leaderboard rank\n"
-                f"- `/leaderboard` | {tag} `leaderboard` - Top users leaderboard"
-            ),
-            color=discord.Color.blurple(),
+        (
+            "Bot Guide - Tracking & Leaderboard",
+            f"- `/post` - Submit tracked post (description > 60 chars)\n"
+            f"- `/posts` | {tag} `posts` - View your recent tracked posts\n"
+            f"- `/rank` | {tag} `rank` - View your leaderboard rank\n"
+            f"- `/leaderboard` | {tag} `leaderboard` - Top users leaderboard",
         ),
-        discord.Embed(
-            title="Bot Guide - Messages, DM & Utility",
-            description=(
-                f"- `/nickname` | {tag} `nickname <name>` - Set or clear nickname\n"
-                f"- `/mute` | {tag} `mute` - Mute updates/congratulations\n"
-                f"- `/unmute` | {tag} `unmute` - Unmute updates\n"
-                f"- `/dm` | {tag} `dm on` / `dm off` - Wire updates to DM or server\n"
-                f"- `/settings` | {tag} `settings` - View message settings\n"
-                f"- `/ping` | {tag} `ping` - Check bot latency\n"
-                f"- `/invite` | {tag} `invite` - Get bot invite link\n"
-                f"- `/help` | {tag} `help` - Show this help menu"
-            ),
-            color=discord.Color.blurple(),
+        (
+            "Bot Guide - Messages, DM & Utility",
+            f"- `/nickname` | {tag} `nickname <name>` - Set or clear nickname\n"
+            f"- `/mute` | {tag} `mute` - Mute updates/congratulations\n"
+            f"- `/unmute` | {tag} `unmute` - Unmute updates\n"
+            f"- `/dm` | {tag} `dm on` / `dm off` - Wire updates to DM or server\n"
+            f"- `/settings` | {tag} `settings` - View message settings\n"
+            f"- `/ping` | {tag} `ping` - Check bot latency\n"
+            f"- `/invite` | {tag} `invite` - Get bot invite link\n"
+            f"- `/help` | {tag} `help` - Show this help menu",
+        ),
+        (
+            "Bot Guide - Server & Admin Setup",
+            f"- `/set_channel` | {tag} `setchannel [#channel]` - Lock all commands to one channel\n"
+            f"- `/clear_channel` | {tag} `clearchannel` - Allow commands in all channels\n"
+            f"- `/set_role` | {tag} `setrole [@role]` - Set verifier role for posts (empty to clear)\n"
+            f"- `/set_verified_emoji` | {tag} `setemoji <emoji>` - Set custom verified tick emoji\n"
+            f"- `/server_settings` | {tag} `serversettings` - View server configuration",
         ),
     ]
-    total = len(pages)
-    for idx, embed in enumerate(pages, start=1):
+    total = len(sections)
+    pages = []
+    for idx, (title, desc) in enumerate(sections, start=1):
+        embed = discord.Embed(title=title, description=desc, color=discord.Color.blurple())
         embed.set_footer(text=f"Page {idx} / {total}")
+        pages.append(embed)
     return pages
 
 
@@ -135,10 +164,7 @@ class HelpView(discord.ui.View):
 
     async def _guard(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
-            await interaction.response.send_message(
-                "Run `/help` yourself to browse pages.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("Run `/help` yourself to browse pages.", ephemeral=True)
             return False
         return True
 
@@ -146,12 +172,11 @@ class HelpView(discord.ui.View):
     async def prev_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not await self._guard(interaction):
             return
-        if self.index > 0:
-            self.index -= 1
+        self.index = max(0, self.index - 1)
         self._sync_buttons()
         await interaction.response.edit_message(embed=self.pages[self.index], view=self)
 
-    @discord.ui.button(label="Page 1 / 4", style=discord.ButtonStyle.secondary, disabled=True)
+    @discord.ui.button(label="Page 1 / 5", style=discord.ButtonStyle.secondary, disabled=True)
     async def page_indicator(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         pass
 
@@ -159,8 +184,7 @@ class HelpView(discord.ui.View):
     async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not await self._guard(interaction):
             return
-        if self.index < len(self.pages) - 1:
-            self.index += 1
+        self.index = min(len(self.pages) - 1, self.index + 1)
         self._sync_buttons()
         await interaction.response.edit_message(embed=self.pages[self.index], view=self)
 
@@ -175,80 +199,179 @@ async def handle_help(bot, message) -> None:
     await message.reply(embed=embed, view=view)
 
 
+def _is_admin_command(cmd: str) -> bool:
+    return cmd in _ADMIN_CMD_NAMES or cmd.startswith(_ADMIN_CMD_PREFIXES)
+
+
+async def _cmd_set_channel(message, arg: str, logger=None) -> str:
+    match = CHANNEL_MENTION_RE.search(arg)
+    target_ch_id = match.group(1) if match else str(message.channel.id)
+    db.set_guild_bot_channel(str(message.guild.id), target_ch_id)
+    if logger:
+        logger.working(f"commands: guild {message.guild.id} locked commands to channel {target_ch_id}")
+    return f"All bot commands are now restricted to <#{target_ch_id}>."
+
+
+async def _cmd_set_role(message, arg: str, logger=None) -> str:
+    if not arg or arg.lower() in ("clear", "reset", "none"):
+        db.set_guild_verify_role(str(message.guild.id), "")
+        return "Verifier role cleared. Using default Admin role."
+
+    guild = message.guild
+    match = ROLE_MENTION_RE.search(arg)
+    role = None
+    if match and hasattr(guild, "get_role"):
+        role = guild.get_role(int(match.group(1)))
+    elif hasattr(guild, "roles"):
+        role = next((r for r in guild.roles if r.name.lower() == arg.lower()), None)
+    if role is None:
+        return "Role not found. Mention `@Role` or pass the exact role name."
+
+    db.set_guild_verify_role(str(guild.id), str(role.id))
+    if logger:
+        logger.working(f"commands: guild {guild.id} verifier role set to {role.id}")
+    return f"Verifier role set to {role.mention}."
+
+
+async def _cmd_set_emoji(message, arg: str) -> str:
+    if not arg or arg.lower() in ("clear", "reset", "default"):
+        db.set_guild_verified_emoji(str(message.guild.id), "")
+        return "Verified reaction emoji reset to default."
+    db.set_guild_verified_emoji(str(message.guild.id), arg)
+    return f"Verified reaction emoji set to {arg}."
+
+
+async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None) -> None:
+    guild = getattr(message, "guild", None)
+    if guild is None:
+        await message.reply("Server configuration commands must be run inside a server.")
+        return
+    if db is None:
+        await message.reply("Storage plugin (`db.py`) is unavailable.")
+        return
+    if not is_guild_admin(message.author):
+        await message.reply("Only server administrators or managers can change server settings.")
+        return
+
+    if cmd == "setchannel" or cmd.startswith("setchannel "):
+        reply = await _cmd_set_channel(message, normalized[len("setchannel"):].strip(), logger=logger)
+    elif cmd == "clearchannel":
+        db.set_guild_bot_channel(str(guild.id), "")
+        if logger:
+            logger.working(f"commands: guild {guild.id} cleared command channel restriction")
+        reply = "Command channel restriction cleared. Commands now work in any channel."
+    elif cmd == "setrole" or cmd.startswith("setrole "):
+        reply = await _cmd_set_role(message, normalized[len("setrole"):].strip(), logger=logger)
+    elif cmd == "setemoji" or cmd.startswith("setemoji "):
+        reply = await _cmd_set_emoji(message, normalized[len("setemoji"):].strip())
+    else:
+        reply = build_server_settings_text(guild)
+    await message.reply(reply)
+
+
+def _profile_handlers() -> dict[str, object]:
+    if profile is None:
+        return {}
+    return {
+        "profile card": profile.handle_profile_card,
+        "pc": profile.handle_profile_card,
+        "profile": profile.handle_profile,
+        "p": profile.handle_profile,
+        "status": profile.handle_status,
+        "progress": profile.handle_progress,
+        "pr": profile.handle_progress,
+        "rank": profile.handle_rank,
+        "leaderboard": profile.handle_leaderboard,
+        "posts": profile.handle_posts,
+    }
+
+
+def _is_recognized_mention(cmd: str) -> bool:
+    return (
+        _is_admin_command(cmd)
+        or cmd in _MSG_BOOL_FLAGS
+        or cmd in ("register", "settings", "nickname", "set nickname", "pcc", "ping", "invite", "help", "")
+        or cmd in ("profile card", "pc", "profile", "p", "status", "progress", "pr", "rank", "leaderboard", "posts")
+        or cmd.startswith(("nickname ", "set nickname ", "pcc "))
+    )
+
+
 async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
     normalized = " ".join(cmd_text.split())
     cmd = normalized.lower()
     tag = _bot_mention(bot)
+
+    is_submission = not _is_recognized_mention(cmd) and tracker is not None and tracker.is_submission_attempt(cmd_text)
+    if not is_submission:
+        channel_err = check_channel_allowed(
+            getattr(message, "guild", None),
+            getattr(getattr(message, "channel", None), "id", None),
+            member=getattr(message, "author", None),
+            is_admin_setup=_is_admin_command(cmd),
+        )
+        if channel_err:
+            await message.reply(channel_err)
+            return
+
+    if _is_admin_command(cmd):
+        await _handle_admin_mention(message, normalized, cmd, logger=logger)
+        return
 
     if cmd == "register":
         if register is None:
             await message.reply("`register` plugin is currently disabled.")
             return
         await register.handle_register(bot, message, logger=logger)
-    elif cmd in ("profile card", "profile", "status", "progress", "rank", "leaderboard", "posts"):
-        if profile is None:
+        return
+
+    if cmd in ("profile card", "pc", "profile", "p", "status", "progress", "pr", "rank", "leaderboard", "posts"):
+        handlers = _profile_handlers()
+        if not handlers:
             await message.reply("`profile` plugin is currently disabled.")
             return
-        handlers = {
-            "profile card": profile.handle_profile_card,
-            "profile": profile.handle_profile,
-            "status": profile.handle_status,
-            "progress": profile.handle_progress,
-            "rank": profile.handle_rank,
-            "leaderboard": profile.handle_leaderboard,
-            "posts": profile.handle_posts,
-        }
         await handlers[cmd](message, bot_mention=tag)
-    elif cmd in ("mute", "mute updates"):
+        return
+
+    if cmd in _MSG_BOOL_FLAGS:
         if msg_mgr is None:
             await message.reply("`msg` plugin is currently disabled.")
             return
-        await msg_mgr.handle_mute(message, True, bot_mention=tag, logger=logger)
-    elif cmd in ("unmute", "unmute updates"):
-        if msg_mgr is None:
-            await message.reply("`msg` plugin is currently disabled.")
-            return
-        await msg_mgr.handle_mute(message, False, bot_mention=tag, logger=logger)
-    elif cmd in ("dm on", "dm", "set dm", "route dm"):
-        if msg_mgr is None:
-            await message.reply("`msg` plugin is currently disabled.")
-            return
-        await msg_mgr.handle_dm_mode(message, True, bot_mention=tag, logger=logger)
-    elif cmd in ("dm off", "set server", "route server"):
-        if msg_mgr is None:
-            await message.reply("`msg` plugin is currently disabled.")
-            return
-        await msg_mgr.handle_dm_mode(message, False, bot_mention=tag, logger=logger)
-    elif cmd == "settings":
+        method_name, flag = _MSG_BOOL_FLAGS[cmd]
+        await getattr(msg_mgr, method_name)(message, flag, bot_mention=tag, logger=logger)
+        return
+
+    if cmd == "settings":
         if msg_mgr is None:
             await message.reply("`msg` plugin is currently disabled.")
             return
         await msg_mgr.handle_settings(message, bot_mention=tag)
-    elif cmd == "nickname" or cmd.startswith("nickname ") or cmd == "set nickname" or cmd.startswith("set nickname "):
+        return
+
+    if cmd == "nickname" or cmd.startswith(("nickname ", "set nickname ")) or cmd == "set nickname":
         if msg_mgr is None:
             await message.reply("`msg` plugin is currently disabled.")
             return
-        lower_prefix = "set nickname" if cmd.startswith("set nickname") else "nickname"
-        nick_value = normalized[len(lower_prefix):].strip()
-        await msg_mgr.handle_nickname(message, nick_value, bot_mention=tag, logger=logger)
-    elif cmd == "pcc" or cmd.startswith("pcc "):
+        prefix = "set nickname" if cmd.startswith("set nickname") else "nickname"
+        await msg_mgr.handle_nickname(message, normalized[len(prefix):].strip(), bot_mention=tag, logger=logger)
+        return
+
+    if cmd == "pcc" or cmd.startswith("pcc "):
         if card is None:
             await message.reply("`card` plugin is currently disabled.")
             return
-        args_text = normalized[3:].strip()
-        await card.handle_pcc(message, args_text=args_text, bot_mention=tag)
-    elif cmd == "ping":
+        await card.handle_pcc(message, args_text=normalized[3:].strip(), bot_mention=tag)
+        return
+
+    if cmd == "ping":
         await message.reply(build_ping_text(bot))
     elif cmd == "invite":
         await message.reply(f"**Invite Bot:** {build_invite_url()}")
     elif cmd in ("help", ""):
         await handle_help(bot, message)
-    elif tracker is not None and tracker.is_submission_attempt(cmd_text):
+    elif is_submission:
         await tracker.track_message(message, logger=logger, text_override=cmd_text)
     else:
-        await message.reply(
-            f"Unknown command `{cmd}`. Use `/help` or {tag} `help` to see available commands."
-        )
+        await message.reply(f"Unknown command `{cmd}`. Use `/help` or {tag} `help` to see available commands.")
 
 
 def run(logger=None) -> None:
