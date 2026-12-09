@@ -1,17 +1,54 @@
 # Higharch Bot
 
-A Discord progress tracker, GitHub commit ranker, and real-time project publisher built with `discord.py`.
+Plug-and-play Discord bot and modular plugin runner built with `discord.py`.
 
-## Features
-- **Unique Higharch IDs**: `/register` generates a unique ID (e.g. `HA-0001`) for every new user.
-- **GitHub Linking & Commit Tracking**: `/link_github` connects a user's GitHub account and periodically syncs public commits.
-- **Real-Time Project Posts**: `/post_project` publishes project updates with optional GitHub repository metadata to your designated channel.
-- **Daily, Weekly, Monthly & Yearly Leaderboards**: `/leaderboard` and automated scheduled posts rank users by tracked commits.
+## Structure
+
+- `main.py` - Connects the logger and plugin manager; handles missing or failing modules gracefully.
+- `log.py` - Terminal logger printing `LOADING`, `PROCESSING`, `WORKING`, `INFO`, `WARN`, `ERROR`, and `DONE` stages.
+- `plugin.py` - Discovers and executes core modules and plugins inside `plugin/` and `sector/`.
+- `hengine.py` - Core engine module.
+- `cred.py` - Loads credentials from `.env` and environment variables.
+- `plugin/` - Specialized plug-and-play modules:
+  - `db.py` - SQLite storage for users and tracked posts.
+  - `register.py` - Interactive registration (`Name`, `College`, `Course`) and Unique ID (`HA-XXXX`) generation.
+  - `tracker.py` - Validates and tracks submissions (`id`, `title`, `description` > 60 characters, optional attachments).
+  - `profile.py` - Handles `profile`, `status`, `progress`, `profile card`, and `rank`.
+  - `commands.py` - Routes `@bot` mention commands, `invite`, and `help`.
+  - `dc.py` - Discord client runner with privileged-intent fallback.
+  - `ghub.py`, `glab.py` - GitHub and GitLab plugin stubs.
+- `sector/` - Optional drop-in plugin folder.
+
+## Commands
+
+Tag the bot before any command (for example `@archy register`):
+
+- `@bot register` - Register with Name, College, and Course to get a Unique ID
+- `@bot profile` - View your profile
+- `@bot status` - View your account and last post status
+- `@bot progress` - View your tracked posts and XP
+- `@bot profile card` - View your visual profile card
+- `@bot rank` - View your leaderboard rank
+- `@bot invite` - Get the bot invite link
+- `@bot help` - Show all commands and submission format
+
+## Post Tracking Format
+
+Posts are only tracked when they include a registered `id`, `title`, and `description` longer than 60 characters (attachments are optional):
+
+```text
+id: HA-1A2B
+title: Your title
+description: Your detailed description with more than 60 characters...
+```
+
+Comma-separated (`HA-1A2B, Your title, Your detailed description...`) and multi-line formats are also supported. Unmet criteria return an error message listing what is missing.
 
 ## Setup
+
 ```bash
 pip install -r requirements.txt
 cp .env.example .env
-# Add your DISCORD_TOKEN (and optional GITHUB_TOKEN) to .env
-python3 high.py
+# Add DISCORD_TOKEN, DISCORD_CLIENT_ID, and DISCORD_CLIENT_SECRET to .env
+python main.py
 ```

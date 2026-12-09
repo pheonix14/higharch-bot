@@ -1,0 +1,137 @@
+from contextlib import contextmanager
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+DB_PATH = Path(__file__).resolve().parent.parent / "data.db"
+
+
+@contextmanager
+def _connect():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with _connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                discord_id TEXT PRIMARY KEY,
+                unique_id TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                college TEXT NOT NULL,
+                course TEXT NOT NULL,
+                xp INTEGER NOT NULL DEFAULT 0,
+                posts_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                last_post_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS posts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                discord_id TEXT NOT NULL,
+                unique_id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                attachments_count INTEGER NOT NULL DEFAULT 0,
+                channel_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(posts)").fetchall()}
+        if "title" not in cols:
+            conn.execute("ALTER TABLE posts ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+        if "attachments_count" not in cols:
+            conn.execute("ALTER TABLE posts ADD COLUMN attachments_count INTEGER NOT NULL DEFAULT 0")
+
+
+def get_user(discord_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE discord_id = ?", (str(discord_id),)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_user_by_uid(unique_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE UPPER(unique_id) = UPPER(?)", (unique_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def create_user(
+    discord_id: str, unique_id: str, name: str, college: str, course: str
+) -> dict:
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO users (discord_id, unique_id, name, college, course, xp, posts_count, created_at)
+            VALUES (?, ?, ?, ?, ?, 0, 0, ?)
+            """,
+            (str(discord_id), unique_id, name, college, course, now),
+        )
+    return get_user(discord_id)
+
+
+def record_post(
+    discord_id: str,
+    unique_id: str,
+    content: str,
+    channel_id: str,
+    title: str = "",
+    attachments_count: int = 0,
+) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO posts (discord_id, unique_id, title, content, attachments_count, channel_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (str(discord_id), unique_id, title[:200], content[:2000], int(attachments_count), str(channel_id), now),
+        )
+        conn.execute(
+            """
+            UPDATE users
+            SET xp = xp + 10,
+                posts_count = posts_count + 1,
+                last_post_at = ?
+            WHERE discord_id = ?
+            """,
+            (now, str(discord_id)),
+        )
+
+
+def get_rank(discord_id: str) -> tuple[int, int]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT discord_id FROM users ORDER BY xp DESC, posts_count DESC, created_at ASC"
+        ).fetchall()
+        total = len(rows)
+        for idx, row in enumerate(rows, start=1):
+            if row["discord_id"] == str(discord_id):
+                return idx, total
+        return 0, total
+
+
+def run(logger=None) -> None:
+    """Entry point for db management plugin."""
+    init_db()
+    log = logger.working if logger and hasattr(logger, "working") else print
+    log("db: SQLite storage initialized")
