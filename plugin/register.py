@@ -112,6 +112,25 @@ class RegisterView(discord.ui.View):
         await interaction.response.send_modal(RegisterModal(self.target_user_id, logger=self.logger))
 
 
+async def handle_register_interaction(interaction: discord.Interaction, logger=None) -> None:
+    if db is None:
+        await interaction.response.send_message("Registration unavailable (`db.py` is not loaded).", ephemeral=True)
+        return
+
+    user_id = str(interaction.user.id)
+    existing = db.get_user(user_id)
+    if existing:
+        await interaction.response.send_message(
+            f"You are already registered!\n"
+            f"**Unique ID:** `{existing['unique_id']}`\n"
+            f"**Name:** {existing['name']}",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.send_modal(RegisterModal(interaction.user.id, logger=logger))
+
+
 async def handle_register(bot, message, logger=None) -> None:
     if db is None:
         await message.reply("Registration unavailable (`db.py` is not loaded).")

@@ -6,12 +6,6 @@ except ImportError:
     db = None
 
 
-def _require_user(discord_id: str) -> dict | None:
-    if db is None:
-        return None
-    return db.get_user(discord_id)
-
-
 def _display_name(user: dict) -> str:
     if db is not None and hasattr(db, "get_display_name"):
         return db.get_display_name(user)
@@ -19,26 +13,26 @@ def _display_name(user: dict) -> str:
     return nick if nick else user["name"]
 
 
-async def _ensure_registered(message, bot_mention: str = "@bot") -> dict | None:
+def _get_user_or_error(target_id: str | int, bot_mention: str = "@bot", is_self: bool = True) -> tuple[dict | None, str | None]:
     if db is None:
-        await message.reply("Storage plugin (`db.py`) is unavailable.")
-        return None
-    user = _require_user(str(message.author.id))
+        return None, "Storage plugin (`db.py`) is unavailable."
+    user = db.get_user(str(target_id))
     if not user:
-        await message.reply(f"You are not registered yet. Use {bot_mention} `register` first.")
-        return None
-    return user
+        if is_self:
+            return None, f"You are not registered yet. Use {bot_mention} `register` or `/register` first."
+        return None, "That user is not registered yet."
+    return user, None
 
 
-async def handle_profile(message, bot_mention: str = "@bot") -> None:
-    user = await _ensure_registered(message, bot_mention=bot_mention)
-    if not user:
-        return
+def build_profile_text(target_id: str | int, bot_mention: str = "@bot", is_self: bool = True) -> str:
+    user, err = _get_user_or_error(target_id, bot_mention=bot_mention, is_self=is_self)
+    if err:
+        return err
 
     nick = (user.get("nickname") or "").strip() or "(Not set)"
     delivery = "DM" if user.get("dm_mode") else "Server Channel"
     updates = "Muted" if user.get("updates_muted") else "Active"
-    await message.reply(
+    return (
         f"**Profile - {_display_name(user)}**\n"
         f"- **Name:** {user['name']}\n"
         f"- **Nickname:** {nick}\n"
@@ -49,20 +43,17 @@ async def handle_profile(message, bot_mention: str = "@bot") -> None:
     )
 
 
-async def handle_status(message, bot_mention: str = "@bot") -> None:
+def build_status_text(target_id: str | int, bot_mention: str = "@bot") -> str:
     if db is None:
-        await message.reply("Storage plugin (`db.py`) is unavailable.")
-        return
-
-    user = _require_user(str(message.author.id))
+        return "Storage plugin (`db.py`) is unavailable."
+    user = db.get_user(str(target_id))
     if not user:
-        await message.reply(f"Status: **Unregistered** - run {bot_mention} `register` to get started.")
-        return
+        return f"Status: **Unregistered** - run {bot_mention} `register` or `/register` to get started."
 
     last_post = user["last_post_at"] or "No tracked posts yet"
     delivery = "DM" if user.get("dm_mode") else "Server Channel"
     updates = "Muted" if user.get("updates_muted") else "Active"
-    await message.reply(
+    return (
         f"**Status - {_display_name(user)}** (`{user['unique_id']}`)\n"
         f"- **Account:** Active\n"
         f"- **Updates:** {updates} | **Delivery:** {delivery}\n"
@@ -70,31 +61,32 @@ async def handle_status(message, bot_mention: str = "@bot") -> None:
     )
 
 
-async def handle_progress(message, bot_mention: str = "@bot") -> None:
-    user = await _ensure_registered(message, bot_mention=bot_mention)
-    if not user:
-        return
+def build_progress_text(target_id: str | int, bot_mention: str = "@bot") -> str:
+    user, err = _get_user_or_error(target_id, bot_mention=bot_mention)
+    if err:
+        return err
 
-    await message.reply(
+    level = (user["xp"] // 50) + 1
+    return (
         f"**Progress - {_display_name(user)}** (`{user['unique_id']}`)\n"
         f"- **Tracked Posts:** {user['posts_count']}\n"
-        f"- **XP:** {user['xp']}"
+        f"- **XP:** {user['xp']} (Level {level})"
     )
 
 
-async def handle_profile_card(message, bot_mention: str = "@bot") -> None:
-    user = await _ensure_registered(message, bot_mention=bot_mention)
-    if not user:
-        return
+def build_profile_card_embed(discord_user, bot_mention: str = "@bot", is_self: bool = True) -> tuple[str | None, discord.Embed | None]:
+    user, err = _get_user_or_error(discord_user.id, bot_mention=bot_mention, is_self=is_self)
+    if err:
+        return err, None
 
-    rank, total = db.get_rank(str(message.author.id))
+    rank, total = db.get_rank(str(discord_user.id))
     nick = (user.get("nickname") or "").strip() or "(Not set)"
     embed = discord.Embed(
         title=f"{_display_name(user)} - Profile Card",
         color=discord.Color.blurple(),
     )
-    if message.author.display_avatar:
-        embed.set_thumbnail(url=message.author.display_avatar.url)
+    if getattr(discord_user, "display_avatar", None):
+        embed.set_thumbnail(url=discord_user.display_avatar.url)
     embed.add_field(name="Unique ID", value=f"`{user['unique_id']}`", inline=True)
     embed.add_field(name="Rank", value=f"#{rank} / {total}", inline=True)
     embed.add_field(name="XP", value=str(user["xp"]), inline=True)
@@ -108,20 +100,94 @@ async def handle_profile_card(message, bot_mention: str = "@bot") -> None:
         value=f"{'DM' if user.get('dm_mode') else 'Server'} ({'Muted' if user.get('updates_muted') else 'Active'})",
         inline=True,
     )
-    await message.reply(embed=embed)
+    return None, embed
 
 
-async def handle_rank(message, bot_mention: str = "@bot") -> None:
-    user = await _ensure_registered(message, bot_mention=bot_mention)
-    if not user:
-        return
+def build_rank_text(target_id: str | int, bot_mention: str = "@bot") -> str:
+    user, err = _get_user_or_error(target_id, bot_mention=bot_mention)
+    if err:
+        return err
 
-    rank, total = db.get_rank(str(message.author.id))
-    await message.reply(
+    rank, total = db.get_rank(str(target_id))
+    return (
         f"**Rank - {_display_name(user)}** (`{user['unique_id']}`)\n"
         f"- **Leaderboard Position:** #{rank} of {total}\n"
         f"- **XP:** {user['xp']} | **Posts:** {user['posts_count']}"
     )
+
+
+def build_leaderboard_embed(limit: int = 10) -> tuple[str | None, discord.Embed | None]:
+    if db is None:
+        return "Storage plugin (`db.py`) is unavailable.", None
+    rows = db.get_leaderboard(limit=limit)
+    if not rows:
+        return "No registered users yet.", None
+
+    lines = []
+    for idx, row in enumerate(rows, start=1):
+        lines.append(
+            f"**#{idx}** {_display_name(row)} (`{row['unique_id']}`) - "
+            f"{row['xp']} XP | {row['posts_count']} posts"
+        )
+    embed = discord.Embed(
+        title=f"Leaderboard (Top {len(rows)})",
+        description="\n".join(lines),
+        color=discord.Color.blurple(),
+    )
+    return None, embed
+
+
+def build_posts_text(target_id: str | int, bot_mention: str = "@bot", limit: int = 5) -> str:
+    user, err = _get_user_or_error(target_id, bot_mention=bot_mention)
+    if err:
+        return err
+
+    posts = db.get_user_posts(str(target_id), limit=limit)
+    if not posts:
+        return f"**Recent Posts - {_display_name(user)}** (`{user['unique_id']}`)\nNo tracked posts yet."
+
+    lines = [f"**Recent Posts - {_display_name(user)}** (`{user['unique_id']}`)"]
+    for p in posts:
+        title = p["title"] or "(Untitled)"
+        att = f" | {p['attachments_count']} attachment(s)" if p["attachments_count"] else ""
+        lines.append(f"- **{title}**{att} ({p['created_at'][:10]})")
+    return "\n".join(lines)
+
+
+async def handle_profile(message, bot_mention: str = "@bot") -> None:
+    await message.reply(build_profile_text(message.author.id, bot_mention=bot_mention))
+
+
+async def handle_status(message, bot_mention: str = "@bot") -> None:
+    await message.reply(build_status_text(message.author.id, bot_mention=bot_mention))
+
+
+async def handle_progress(message, bot_mention: str = "@bot") -> None:
+    await message.reply(build_progress_text(message.author.id, bot_mention=bot_mention))
+
+
+async def handle_profile_card(message, bot_mention: str = "@bot") -> None:
+    err, embed = build_profile_card_embed(message.author, bot_mention=bot_mention)
+    if err:
+        await message.reply(err)
+        return
+    await message.reply(embed=embed)
+
+
+async def handle_rank(message, bot_mention: str = "@bot") -> None:
+    await message.reply(build_rank_text(message.author.id, bot_mention=bot_mention))
+
+
+async def handle_leaderboard(message, bot_mention: str = "@bot") -> None:
+    err, embed = build_leaderboard_embed()
+    if err:
+        await message.reply(err)
+        return
+    await message.reply(embed=embed)
+
+
+async def handle_posts(message, bot_mention: str = "@bot") -> None:
+    await message.reply(build_posts_text(message.author.id, bot_mention=bot_mention))
 
 
 def run(logger=None) -> None:

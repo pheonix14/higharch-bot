@@ -33,57 +33,62 @@ def _bot_mention(bot) -> str:
     return "@bot"
 
 
-def _build_invite_url() -> str:
+def build_invite_url() -> str:
     client_id = cred.get_cred("DISCORD_CLIENT_ID", "") if cred else ""
     return (
         f"https://discord.com/oauth2/authorize"
-        f"?client_id={client_id}&permissions=274877975552&scope=bot"
+        f"?client_id={client_id}&permissions=274877975552&scope=bot%20applications.commands"
     )
 
 
-async def handle_help(bot, message) -> None:
-    tag = _bot_mention(bot)
+def build_help_embed(tag: str = "@bot") -> discord.Embed:
     embed = discord.Embed(
         title="Bot Commands & Guide",
         description=(
-            f"Tag {tag} before any command below (example: {tag} `register`).\n\n"
+            f"Use `/` slash commands or tag {tag} before a command (example: `/register` or {tag} `register`).\n\n"
             f"**Tracking Posts Format** (attachments optional, description > 60 chars):\n"
             f"```\n"
             f"id: HA-1A2B\n"
             f"title: Your title\n"
             f"description: Your detailed description (more than 60 characters)...\n"
             f"```\n"
-            f"Or comma-separated: `HA-1A2B, Your title, Your detailed description (> 60 chars)...`"
+            f"Or use `/post` directly."
         ),
         color=discord.Color.blurple(),
     )
     embed.add_field(
         name="Profile & Tracking",
         value=(
-            f"- {tag} `register` - Register (Name, College, Course) and get a Unique ID\n"
-            f"- {tag} `profile` - View your profile\n"
-            f"- {tag} `status` - View your account and last post status\n"
-            f"- {tag} `progress` - View your tracked posts and XP\n"
-            f"- {tag} `profile card` - View your visual profile card\n"
-            f"- {tag} `rank` - View your leaderboard rank\n"
-            f"- {tag} `invite` - Get the bot invite link\n"
-            f"- {tag} `help` - Show this help message"
+            f"- `/register` | {tag} `register` - Register (Name, College, Course) and get a Unique ID\n"
+            f"- `/post` - Submit a tracked post (title, description > 60 chars, optional attachment)\n"
+            f"- `/posts` | {tag} `posts` - View your recent tracked posts\n"
+            f"- `/profile` | {tag} `profile` - View your profile\n"
+            f"- `/status` | {tag} `status` - View your account and last post status\n"
+            f"- `/progress` | {tag} `progress` - View your tracked posts, XP, and level\n"
+            f"- `/profile_card` | {tag} `profile card` - View your visual profile card\n"
+            f"- `/rank` | {tag} `rank` - View your leaderboard rank\n"
+            f"- `/leaderboard` | {tag} `leaderboard` - View the top users leaderboard\n"
+            f"- `/invite` | {tag} `invite` - Get the bot invite link\n"
+            f"- `/help` | {tag} `help` - Show this help message"
         ),
         inline=False,
     )
     embed.add_field(
         name="Messages, DM & Nickname",
         value=(
-            f"- {tag} `nickname <name>` - Set your nickname (or `nickname clear`)\n"
-            f"- {tag} `mute` - Mute updates such as congratulations\n"
-            f"- {tag} `unmute` - Unmute updates\n"
-            f"- {tag} `dm on` - Wire updates to your DMs instead of server\n"
-            f"- {tag} `dm off` - Wire updates back to server channel\n"
-            f"- {tag} `settings` - View your nickname, mute, and DM settings"
+            f"- `/nickname` | {tag} `nickname <name>` - Set your nickname (or `clear`)\n"
+            f"- `/mute` | {tag} `mute` - Mute updates such as congratulations\n"
+            f"- `/unmute` | {tag} `unmute` - Unmute updates\n"
+            f"- `/dm` | {tag} `dm on` / `dm off` - Wire updates to DM or server channel\n"
+            f"- `/settings` | {tag} `settings` - View your nickname, mute, and DM settings"
         ),
         inline=False,
     )
-    await message.reply(embed=embed)
+    return embed
+
+
+async def handle_help(bot, message) -> None:
+    await message.reply(embed=build_help_embed(_bot_mention(bot)))
 
 
 async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
@@ -96,7 +101,7 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
             await message.reply("`register` plugin is currently disabled.")
             return
         await register.handle_register(bot, message, logger=logger)
-    elif cmd in ("profile card", "profile", "status", "progress", "rank"):
+    elif cmd in ("profile card", "profile", "status", "progress", "rank", "leaderboard", "posts"):
         if profile is None:
             await message.reply("`profile` plugin is currently disabled.")
             return
@@ -106,6 +111,8 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
             "status": profile.handle_status,
             "progress": profile.handle_progress,
             "rank": profile.handle_rank,
+            "leaderboard": profile.handle_leaderboard,
+            "posts": profile.handle_posts,
         }
         await handlers[cmd](message, bot_mention=tag)
     elif cmd in ("mute", "mute updates"):
@@ -141,14 +148,14 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
         nick_value = normalized[len(lower_prefix):].strip()
         await msg_mgr.handle_nickname(message, nick_value, bot_mention=tag, logger=logger)
     elif cmd == "invite":
-        await message.reply(f"**Invite Bot:** {_build_invite_url()}")
+        await message.reply(f"**Invite Bot:** {build_invite_url()}")
     elif cmd in ("help", ""):
         await handle_help(bot, message)
     elif tracker is not None and tracker.is_submission_attempt(cmd_text):
         await tracker.track_message(message, logger=logger, text_override=cmd_text)
     else:
         await message.reply(
-            f"Unknown command `{cmd}`. Use {tag} `help` to see available commands."
+            f"Unknown command `{cmd}`. Use `/help` or {tag} `help` to see available commands."
         )
 
 

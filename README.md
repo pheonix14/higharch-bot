@@ -15,30 +15,33 @@ Plug-and-play Discord bot and modular plugin runner built with `discord.py`.
   - `msg.py` - Message manager for update routing (DM vs server), muting congratulations/updates, and user nicknames.
   - `register.py` - Interactive registration (`Name`, `College`, `Course`) and Unique ID (`HA-XXXX`) generation.
   - `tracker.py` - Validates and tracks submissions (`id`, `title`, `description` > 60 characters, optional attachments).
-  - `profile.py` - Handles `profile`, `status`, `progress`, `profile card`, and `rank`.
+  - `profile.py` - Handles `profile`, `status`, `progress`, `profile card`, `rank`, `leaderboard`, and `posts`.
   - `commands.py` - Routes `@bot` mention commands, `invite`, and `help`.
-  - `dc.py` - Discord client runner with privileged-intent fallback.
+  - `slash.py` - Registers and handles `/` Discord slash commands.
+  - `dc.py` - Discord client runner with slash-command sync and privileged-intent fallback.
   - `ghub.py`, `glab.py` - GitHub and GitLab plugin stubs.
 - `sector/` - Optional drop-in plugin folder.
 
-## Commands
+## Commands (Slash & Mention)
 
-Tag the bot before any command (for example `@archy register`):
+Use `/` slash commands or tag the bot before a command (for example `/register` or `@archy register`):
 
-- `@bot register` - Register with Name, College, and Course to get a Unique ID
-- `@bot profile` - View your profile
-- `@bot status` - View your account and last post status
-- `@bot progress` - View your tracked posts and XP
-- `@bot profile card` - View your visual profile card
-- `@bot rank` - View your leaderboard rank
-- `@bot nickname <name>` - Set your nickname (or `nickname clear`)
-- `@bot mute` - Mute updates such as congratulations
-- `@bot unmute` - Unmute updates
-- `@bot dm on` - Wire updates to your DMs instead of server channel
-- `@bot dm off` - Wire updates back to server channel
-- `@bot settings` - View your nickname, mute, and DM settings
-- `@bot invite` - Get the bot invite link
-- `@bot help` - Show all commands and submission format
+- `/register` | `@bot register` - Register with Name, College, and Course to get a Unique ID
+- `/post` - Submit a tracked post (`title`, `description` > 60 chars, optional `unique_id` and `attachment`)
+- `/posts` | `@bot posts` - View your recent tracked posts
+- `/profile` | `@bot profile` - View your profile (or another member via `/profile member`)
+- `/status` | `@bot status` - View your account and last post status
+- `/progress` | `@bot progress` - View your tracked posts, XP, and level
+- `/profile_card` | `@bot profile card` - View your visual profile card
+- `/rank` | `@bot rank` - View your leaderboard rank
+- `/leaderboard` | `@bot leaderboard` - View the top users leaderboard
+- `/nickname <name>` | `@bot nickname <name>` - Set your nickname (or `clear`)
+- `/mute` | `@bot mute` - Mute updates such as congratulations
+- `/unmute` | `@bot unmute` - Unmute updates
+- `/dm <enabled>` | `@bot dm on` / `dm off` - Wire updates to your DMs or server channel
+- `/settings` | `@bot settings` - View your nickname, mute, and DM settings
+- `/invite` | `@bot invite` - Get the bot invite link (with `applications.commands` scope)
+- `/help` | `@bot help` - Show all commands and submission format
 
 ## Post Tracking Format
 
@@ -50,7 +53,7 @@ title: Your title
 description: Your detailed description with more than 60 characters...
 ```
 
-Comma-separated (`HA-1A2B, Your title, Your detailed description...`) and multi-line formats are also supported. Unmet criteria return an error message listing what is missing.
+Comma-separated (`HA-1A2B, Your title, Your detailed description...`), multi-line, and `/post` slash submissions are all supported. Unmet criteria return an error message listing what is missing.
 
 ## Setup
 

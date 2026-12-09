@@ -9,121 +9,141 @@ except ImportError:
     dm = None
 
 
-async def send_update(user_record: dict | None, message, content: str, logger=None) -> str:
+async def send_update(
+    user_record: dict | None,
+    message,
+    content: str,
+    logger=None,
+    author=None,
+    reply_fn=None,
+) -> str:
     """Deliver congratulations/update messages honoring mute and DM preferences."""
+    target_author = author if author is not None else getattr(message, "author", None)
+    send_reply = reply_fn if reply_fn is not None else getattr(message, "reply", None)
+
     if user_record and user_record.get("updates_muted"):
+        uid = user_record.get("unique_id", getattr(target_author, "id", "unknown"))
         if logger:
-            logger.info(f"msg: update muted for {user_record.get('unique_id', message.author.id)}")
+            logger.info(f"msg: update muted for {uid}")
         return "muted"
 
     if user_record and user_record.get("dm_mode"):
-        if dm is not None and await dm.send_dm(message.author, content=content, logger=logger):
+        if dm is not None and await dm.send_dm(target_author, content=content, logger=logger):
             return "dm"
-        await message.reply(f"(DM unavailable; sent here instead)\n{content}")
+        if send_reply is not None:
+            await send_reply(f"(DM unavailable; sent here instead)\n{content}")
         return "server_fallback"
 
-    await message.reply(content)
+    if send_reply is not None:
+        await send_reply(content)
     return "server"
 
 
-async def _require_registered(message, bot_mention: str = "@bot") -> dict | None:
+def _require_user(discord_id: str | int, bot_mention: str = "@bot") -> tuple[dict | None, str | None]:
     if db is None:
-        await message.reply("Storage plugin (`db.py`) is unavailable.")
-        return None
-    user = db.get_user(str(message.author.id))
+        return None, "Storage plugin (`db.py`) is unavailable."
+    user = db.get_user(str(discord_id))
     if not user:
-        await message.reply(f"You are not registered yet. Use {bot_mention} `register` first.")
-        return None
-    return user
+        return None, f"You are not registered yet. Use {bot_mention} `register` or `/register` first."
+    return user, None
 
 
-async def handle_mute(message, muted: bool, bot_mention: str = "@bot", logger=None) -> None:
-    user = await _require_registered(message, bot_mention=bot_mention)
-    if not user:
-        return
+def apply_mute(discord_id: str | int, muted: bool, bot_mention: str = "@bot", logger=None) -> str:
+    user, err = _require_user(discord_id, bot_mention=bot_mention)
+    if err:
+        return err
 
-    db.set_updates_muted(str(message.author.id), muted)
+    db.set_updates_muted(str(discord_id), muted)
     state = "muted" if muted else "unmuted"
     if logger:
         logger.working(f"msg: {user['unique_id']} updates {state}")
-    await message.reply(
-        f"Updates (such as congratulations) are now **{state}** for `{user['unique_id']}`."
-    )
+    return f"Updates (such as congratulations) are now **{state}** for `{user['unique_id']}`."
 
 
-async def handle_dm_mode(message, dm_enabled: bool, bot_mention: str = "@bot", logger=None) -> None:
-    user = await _require_registered(message, bot_mention=bot_mention)
-    if not user:
-        return
+async def apply_dm_mode(discord_user, dm_enabled: bool, bot_mention: str = "@bot", logger=None) -> str:
+    user, err = _require_user(discord_user.id, bot_mention=bot_mention)
+    if err:
+        return err
 
-    db.set_dm_mode(str(message.author.id), dm_enabled)
+    db.set_dm_mode(str(discord_user.id), dm_enabled)
     target = "DM" if dm_enabled else "server channel"
     if logger:
         logger.working(f"msg: {user['unique_id']} delivery wired to {target}")
 
     if dm_enabled and dm is not None:
         sent = await dm.send_dm(
-            message.author,
+            discord_user,
             content=f"Updates for `{user['unique_id']}` are now wired to your DMs.",
             logger=logger,
         )
         if sent:
-            await message.reply(f"Updates are now wired to **DM** for `{user['unique_id']}`.")
-        else:
-            await message.reply(
-                f"Updates set to **DM** for `{user['unique_id']}`, but I could not DM you yet. "
-                f"Please allow DMs from server members."
-            )
-        return
+            return f"Updates are now wired to **DM** for `{user['unique_id']}`."
+        return (
+            f"Updates set to **DM** for `{user['unique_id']}`, but I could not DM you yet. "
+            f"Please allow DMs from server members."
+        )
 
-    await message.reply(f"Updates are now wired to **{target}** for `{user['unique_id']}`.")
+    return f"Updates are now wired to **{target}** for `{user['unique_id']}`."
 
 
-async def handle_nickname(message, nickname_raw: str, bot_mention: str = "@bot", logger=None) -> None:
-    user = await _require_registered(message, bot_mention=bot_mention)
-    if not user:
-        return
+def apply_nickname(discord_id: str | int, nickname_raw: str, bot_mention: str = "@bot", logger=None) -> str:
+    user, err = _require_user(discord_id, bot_mention=bot_mention)
+    if err:
+        return err
 
     cleaned = nickname_raw.strip()
     if not cleaned:
         current = user.get("nickname") or "(Not set)"
-        await message.reply(
+        return (
             f"Current nickname: **{current}**\n"
-            f"Set one with: {bot_mention} `nickname YourName` (or {bot_mention} `nickname clear`)"
+            f"Set one with: {bot_mention} `nickname YourName` or `/nickname` (or `nickname clear`)"
         )
-        return
 
     if cleaned.lower() in ("clear", "reset", "none"):
-        db.set_nickname(str(message.author.id), "")
+        db.set_nickname(str(discord_id), "")
         if logger:
             logger.working(f"msg: cleared nickname for {user['unique_id']}")
-        await message.reply(f"Nickname cleared. Using registered name **{user['name']}**.")
-        return
+        return f"Nickname cleared. Using registered name **{user['name']}**."
 
     if len(cleaned) > 32:
-        await message.reply("Nickname must be 32 characters or fewer.")
-        return
+        return "Nickname must be 32 characters or fewer."
 
-    db.set_nickname(str(message.author.id), cleaned)
+    db.set_nickname(str(discord_id), cleaned)
     if logger:
         logger.working(f"msg: updated nickname for {user['unique_id']} -> {cleaned}")
-    await message.reply(f"Nickname updated to **{cleaned}** for `{user['unique_id']}`.")
+    return f"Nickname updated to **{cleaned}** for `{user['unique_id']}`."
 
 
-async def handle_settings(message, bot_mention: str = "@bot") -> None:
-    user = await _require_registered(message, bot_mention=bot_mention)
-    if not user:
-        return
+def build_settings_text(discord_id: str | int, bot_mention: str = "@bot") -> str:
+    user, err = _require_user(discord_id, bot_mention=bot_mention)
+    if err:
+        return err
 
     nick = user.get("nickname") or "(Not set)"
     updates_state = "Muted" if user.get("updates_muted") else "Active"
     delivery = "DM" if user.get("dm_mode") else "Server Channel"
-    await message.reply(
+    return (
         f"**Message Settings - {db.get_display_name(user)}** (`{user['unique_id']}`)\n"
         f"- **Nickname:** {nick}\n"
         f"- **Updates / Congratulations:** {updates_state}\n"
         f"- **Delivery:** {delivery}"
     )
+
+
+async def handle_mute(message, muted: bool, bot_mention: str = "@bot", logger=None) -> None:
+    await message.reply(apply_mute(message.author.id, muted, bot_mention=bot_mention, logger=logger))
+
+
+async def handle_dm_mode(message, dm_enabled: bool, bot_mention: str = "@bot", logger=None) -> None:
+    await message.reply(await apply_dm_mode(message.author, dm_enabled, bot_mention=bot_mention, logger=logger))
+
+
+async def handle_nickname(message, nickname_raw: str, bot_mention: str = "@bot", logger=None) -> None:
+    await message.reply(apply_nickname(message.author.id, nickname_raw, bot_mention=bot_mention, logger=logger))
+
+
+async def handle_settings(message, bot_mention: str = "@bot") -> None:
+    await message.reply(build_settings_text(message.author.id, bot_mention=bot_mention))
 
 
 def run(logger=None) -> None:

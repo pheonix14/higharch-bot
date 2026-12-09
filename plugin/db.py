@@ -170,6 +170,33 @@ def get_rank(discord_id: str) -> tuple[int, int]:
         return 0, total
 
 
+def get_leaderboard(limit: int = 10) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM users
+            ORDER BY xp DESC, posts_count DESC, created_at ASC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_user_posts(discord_id: str, limit: int = 5) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM posts
+            WHERE discord_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (str(discord_id), int(limit)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def run(logger=None) -> None:
     """Entry point for db management plugin."""
     init_db()

@@ -25,8 +25,22 @@ def _create_client(use_message_content: bool, logger=None) -> discord.Client:
     else:
         client = discord.Client()
 
+    slash_mod = _optional_import("slash")
+    tree = None
+    if slash_mod and hasattr(slash_mod, "setup_slash_commands"):
+        tree = slash_mod.setup_slash_commands(client, logger=logger)
+
     @client.event
     async def on_ready():
+        if tree is not None:
+            try:
+                synced = await tree.sync()
+                if logger:
+                    logger.working(f"dc: synced {len(synced)} slash command(s)")
+            except Exception as exc:
+                if logger:
+                    logger.error(f"dc: failed syncing slash commands: {exc}")
+
         mode = "full message tracking" if use_message_content else "mention/modal mode (message_content intent off)"
         msg = f"dc: logged in as {client.user} (ID: {client.user.id}) [{mode}]"
         if logger:
