@@ -30,6 +30,9 @@ def init_db() -> None:
                 name TEXT NOT NULL,
                 college TEXT NOT NULL,
                 course TEXT NOT NULL,
+                nickname TEXT NOT NULL DEFAULT '',
+                updates_muted INTEGER NOT NULL DEFAULT 0,
+                dm_mode INTEGER NOT NULL DEFAULT 0,
                 xp INTEGER NOT NULL DEFAULT 0,
                 posts_count INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
@@ -37,6 +40,14 @@ def init_db() -> None:
             )
             """
         )
+        user_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "nickname" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
+        if "updates_muted" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN updates_muted INTEGER NOT NULL DEFAULT 0")
+        if "dm_mode" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN dm_mode INTEGER NOT NULL DEFAULT 0")
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS posts (
@@ -51,10 +62,10 @@ def init_db() -> None:
             )
             """
         )
-        cols = {row["name"] for row in conn.execute("PRAGMA table_info(posts)").fetchall()}
-        if "title" not in cols:
+        post_cols = {row["name"] for row in conn.execute("PRAGMA table_info(posts)").fetchall()}
+        if "title" not in post_cols:
             conn.execute("ALTER TABLE posts ADD COLUMN title TEXT NOT NULL DEFAULT ''")
-        if "attachments_count" not in cols:
+        if "attachments_count" not in post_cols:
             conn.execute("ALTER TABLE posts ADD COLUMN attachments_count INTEGER NOT NULL DEFAULT 0")
 
 
@@ -87,6 +98,35 @@ def create_user(
             (str(discord_id), unique_id, name, college, course, now),
         )
     return get_user(discord_id)
+
+
+def set_nickname(discord_id: str, nickname: str) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE users SET nickname = ? WHERE discord_id = ?",
+            (nickname.strip(), str(discord_id)),
+        )
+
+
+def set_updates_muted(discord_id: str, muted: bool) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE users SET updates_muted = ? WHERE discord_id = ?",
+            (1 if muted else 0, str(discord_id)),
+        )
+
+
+def set_dm_mode(discord_id: str, dm_enabled: bool) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE users SET dm_mode = ? WHERE discord_id = ?",
+            (1 if dm_enabled else 0, str(discord_id)),
+        )
+
+
+def get_display_name(user: dict) -> str:
+    nick = (user.get("nickname") or "").strip()
+    return nick if nick else user["name"]
 
 
 def record_post(

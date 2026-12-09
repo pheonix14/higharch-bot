@@ -10,7 +10,9 @@ Plug-and-play Discord bot and modular plugin runner built with `discord.py`.
 - `hengine.py` - Core engine module.
 - `cred.py` - Loads credentials from `.env` and environment variables.
 - `plugin/` - Specialized plug-and-play modules:
-  - `db.py` - SQLite storage for users and tracked posts.
+  - `db.py` - SQLite storage for users, preferences, and tracked posts.
+  - `dm.py` - Direct Message delivery manager.
+  - `msg.py` - Message manager for update routing (DM vs server), muting congratulations/updates, and user nicknames.
   - `register.py` - Interactive registration (`Name`, `College`, `Course`) and Unique ID (`HA-XXXX`) generation.
   - `tracker.py` - Validates and tracks submissions (`id`, `title`, `description` > 60 characters, optional attachments).
   - `profile.py` - Handles `profile`, `status`, `progress`, `profile card`, and `rank`.
@@ -29,6 +31,12 @@ Tag the bot before any command (for example `@archy register`):
 - `@bot progress` - View your tracked posts and XP
 - `@bot profile card` - View your visual profile card
 - `@bot rank` - View your leaderboard rank
+- `@bot nickname <name>` - Set your nickname (or `nickname clear`)
+- `@bot mute` - Mute updates such as congratulations
+- `@bot unmute` - Unmute updates
+- `@bot dm on` - Wire updates to your DMs instead of server channel
+- `@bot dm off` - Wire updates back to server channel
+- `@bot settings` - View your nickname, mute, and DM settings
 - `@bot invite` - Get the bot invite link
 - `@bot help` - Show all commands and submission format
 

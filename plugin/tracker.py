@@ -5,6 +5,11 @@ try:
 except ImportError:
     db = None
 
+try:
+    import msg as msg_mgr
+except ImportError:
+    msg_mgr = None
+
 UID_PATTERN = re.compile(r"\bHA-[A-Z0-9]{4,}\b", re.IGNORECASE)
 _LABEL_PATTERN = re.compile(
     r"(?:^|[\n,])\s*(id|uid|title|description|desc)\s*[:=-]\s*",
@@ -140,11 +145,16 @@ async def track_message(message, logger=None, text_override: str | None = None) 
         )
 
     att_note = f" | **Attachments:** {attachments_count}" if attachments_count else ""
-    await message.reply(
-        f"**Post tracked!** (`{user['unique_id']}`)\n"
+    display_name = db.get_display_name(user) if hasattr(db, "get_display_name") else user["name"]
+    update_text = (
+        f"Congratulations, **{display_name}**! Post tracked (`{user['unique_id']}`)\n"
         f"- **Title:** {title.strip()}{att_note}\n"
         f"- **Progress:** +10 XP (Total Posts: {user['posts_count'] + 1} | XP: {user['xp'] + 10})"
     )
+    if msg_mgr is not None:
+        await msg_mgr.send_update(user, message, update_text, logger=logger)
+    else:
+        await message.reply(update_text)
     return True
 
 
