@@ -109,10 +109,21 @@ def _create_client(use_message_content: bool, use_members: bool = False, logger=
 
         mode = "full message tracking" if use_message_content else "mention/modal mode (message_content intent off)"
         msg = f"dc: logged in as {client.user} (ID: {client.user.id}) [{mode}]"
+        commands_mod = optional_import("commands")
+        invite_url = (
+            commands_mod.build_invite_url(client.user.id)
+            if commands_mod and hasattr(commands_mod, "build_invite_url")
+            else (
+                f"https://discord.com/oauth2/authorize"
+                f"?client_id={client.user.id}&permissions=275146460224&scope=bot%20applications.commands"
+            )
+        )
         if logger:
             logger.working(msg)
+            logger.working(f"dc: Invite Bot: {invite_url}")
         else:
             print(msg, flush=True)
+            print(f"Invite Bot: {invite_url}", flush=True)
 
     @client.event
     async def on_guild_join(guild: discord.Guild):

@@ -18,6 +18,9 @@ Plug-and-play Discord bot and modular plugin runner built with `discord.py`.
   - `roles.py` - Auto-creates `Monarch` and colored rank roles (`Rising Builder`, `Skilled Builder`, `Elite Builder`) and syncs milestones.
   - `certificate.py` - Renders **The Wall of Monarch** PNG certificates and colored rank-climb embeds.
   - `portfolio.py` - Generates downloadable `.pdf`, `.md`, and `.txt` project portfolio documents.
+  - `wom.py` - Wall of Monarch (`wom`) channel live ranking embeds, surpass bonus XP, and member-join/registration roster embeds.
+  - `buildclub.py` - Per-guild Build Club ID linking and admin controls.
+  - `taskq.py` - Keyed async queue & thread-pool CPU offloading for concurrent users.
   - `profile.py` - Handles `profile`, `status`, `progress`, `profile card`, `rank`, `leaderboard`, `posts`, and `projects`.
   - `card.py` - Renders PNG profile cards with selectable backgrounds (`assets/cards/`) and handles `pcc` customization.
   - `commands.py` - Routes prefix (`!`) and `@bot` mention commands, `invite`, and `help`.
@@ -35,6 +38,7 @@ Use `/` slash commands, the server prefix (default `!`, e.g. `!portfolio` or `!m
 - `/posts` | `!posts` - View your recent tracked posts
 - `/projects` | `!projects [@member]` - Show list of tracked projects
 - `/portfolio` | `!portfolio [@member] [pdf|md|txt]` - Generate a document listing all built projects with descriptions
+- `/buildclubid` | `!buildclubid <id|clear>` - Link or view your Build Club ID (e.g. `BCL-AOT-0154`)
 - `/roles` | `!roles` - View Monarch verifier setup, rank role tiers (`Rising Builder` @ 10, `Skilled Builder` @ 20, `Elite Builder` @ 30), and progress
 - `/p` | `/profile` | `!p` | `!profile` - View your profile (or another member via `/profile member`)
 - `/status` | `!status` - View your account and last post status
@@ -55,6 +59,8 @@ Use `/` slash commands, the server prefix (default `!`, e.g. `!portfolio` or `!m
 - `/role_options` | `!roleoptions <enable|disable|mode verified|mode all|stack on|stack off|sync>` - Configure rank role behavior
 - `/set_rank_role` | `!setrankrole <rising|skilled|elite> [@role] [#HEX] [threshold]` - Customize a rank tier
 - `/set_prefix` | `!setprefix <prefix>` - Customize the server command prefix
+- `/wom` | `!wom <#channel|channel_id|clear>` - Set the Wall of Monarch ranking & newcomer channel
+- `/buildclub` | `!buildclub <links|link|unlink>` - Admin Build Club ID management
 - `/set_channel` | `/clear_channel` | `/set_role` | `/set_verified_emoji` | `/server_settings` - Server admin configuration
 
 ## Post Tracking Format
@@ -69,11 +75,20 @@ description: Your detailed description with more than 60 characters...
 
 Comma-separated (`HA-1A2B, Your title, Your detailed description...`), multi-line, and `/post` slash submissions are all supported. Unmet criteria return an error message listing what is missing.
 
-## Setup
+## Setup (Local, Docker, Render & Wispbyte)
 
+On startup, the bot automatically prints its OAuth2 invite URL directly in the terminal (deriving `DISCORD_CLIENT_ID` from `DISCORD_TOKEN` automatically if omitted). If deployed on a web service with `PORT` set (such as Render Web Services), it also exposes an HTTP `200 ok` healthcheck on `0.0.0.0:$PORT`. Set `HIGHARCH_DB_PATH` to point SQLite to a persistent disk path (e.g. `/data/data.db`) when using containers.
+
+### Local Python
 ```bash
 pip install -r requirements.txt
 cp .env.example .env
-# Add DISCORD_TOKEN, DISCORD_CLIENT_ID, and DISCORD_CLIENT_SECRET to .env
+# Add DISCORD_TOKEN (DISCORD_CLIENT_ID is optional) to .env
 python main.py
+```
+
+### Docker
+```bash
+docker build -t higharch-bot .
+docker run --env-file .env -v higharch_data:/data -e HIGHARCH_DB_PATH=/data/data.db higharch-bot
 ```

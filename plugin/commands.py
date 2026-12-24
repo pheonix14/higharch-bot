@@ -90,8 +90,13 @@ _MSG_BOOL_FLAGS = {
 }
 
 
-def build_invite_url() -> str:
-    client_id = cred.get_cred("DISCORD_CLIENT_ID", "") if cred else ""
+def build_invite_url(client_id_override: str | int | None = None) -> str:
+    if client_id_override is not None and str(client_id_override).strip():
+        client_id = str(client_id_override).strip()
+    elif cred is not None and hasattr(cred, "get_client_id"):
+        client_id = cred.get_client_id()
+    else:
+        client_id = cred.get_cred("DISCORD_CLIENT_ID", "") if cred else ""
     return (
         f"https://discord.com/oauth2/authorize"
         f"?client_id={client_id}&permissions=275146460224&scope=bot%20applications.commands"
