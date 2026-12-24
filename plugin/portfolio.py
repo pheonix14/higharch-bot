@@ -15,6 +15,7 @@ except ImportError:
 
 db = optional_import("db")
 roles_mgr = optional_import("roles")
+taskq = optional_import("taskq")
 
 _PDF_CHAR_REPLACEMENTS = str.maketrans({
     "\u2014": "--",
@@ -273,13 +274,25 @@ async def handle_portfolio(
     """Reply with a user's project portfolio document."""
     target = target_member or message.author
     guild = getattr(message, "guild", None)
-    err, summary, buf, filename = build_portfolio_payload(
-        target.id,
-        guild_id=guild.id if guild is not None else None,
-        fmt=fmt,
-        bot_mention=bot_mention,
-        is_self=(target.id == message.author.id),
-    )
+    gid = guild.id if guild is not None else None
+    is_self = target.id == message.author.id
+    if taskq is not None and hasattr(taskq, "run_cpu"):
+        err, summary, buf, filename = await taskq.run_cpu(
+            build_portfolio_payload,
+            target.id,
+            guild_id=gid,
+            fmt=fmt,
+            bot_mention=bot_mention,
+            is_self=is_self,
+        )
+    else:
+        err, summary, buf, filename = build_portfolio_payload(
+            target.id,
+            guild_id=gid,
+            fmt=fmt,
+            bot_mention=bot_mention,
+            is_self=is_self,
+        )
     if err:
         await message.reply(err)
         return
