@@ -17,13 +17,27 @@ def _strip_mention(content: str, bot_id: int) -> str:
     return re.sub(rf"<@!?{bot_id}>", "", content or "").strip()
 
 
+async def _ensure_guild_roles(guild, logger=None) -> None:
+    roles_mod = optional_import("roles")
+    if roles_mod is None or guild is None:
+        return
+    try:
+        if hasattr(roles_mod, "ensure_monarch_role"):
+            await roles_mod.ensure_monarch_role(guild, logger=logger)
+        if hasattr(roles_mod, "ensure_rank_roles"):
+            await roles_mod.ensure_rank_roles(guild, logger=logger)
+    except Exception as exc:
+        if logger:
+            logger.warn(f"dc: role bootstrap skipped for guild {getattr(guild, 'id', '?')}: {exc}")
+
+
 async def _dispatch_message(client: discord.Client, message: discord.Message, logger=None) -> None:
     register_mod = optional_import("register")
     if register_mod and hasattr(register_mod, "is_registering") and register_mod.is_registering(message.author.id):
         return
 
+    commands_mod = optional_import("commands")
     if client.user in message.mentions:
-        commands_mod = optional_import("commands")
         if commands_mod and hasattr(commands_mod, "handle_command"):
             await commands_mod.handle_command(
                 client,
@@ -32,6 +46,19 @@ async def _dispatch_message(client: discord.Client, message: discord.Message, lo
                 logger=logger,
             )
         return
+
+    if commands_mod and hasattr(commands_mod, "extract_prefix_command"):
+        db_mod = optional_import("db")
+        guild = getattr(message, "guild", None)
+        prefix = (
+            db_mod.get_guild_settings(str(guild.id)).get("prefix", "!")
+            if guild is not None and db_mod is not None
+            else "!"
+        )
+        prefix_cmd = commands_mod.extract_prefix_command(message.content, prefix=prefix)
+        if prefix_cmd is not None and hasattr(commands_mod, "handle_command"):
+            await commands_mod.handle_command(client, message, prefix_cmd, logger=logger)
+            return
 
     tracker_mod = optional_import("tracker")
     if tracker_mod and hasattr(tracker_mod, "track_message"):
@@ -60,12 +87,19 @@ def _create_client(use_message_content: bool, logger=None) -> discord.Client:
                 if logger:
                     logger.error(f"dc: failed syncing slash commands: {exc}")
 
+        for guild in getattr(client, "guilds", []) or []:
+            await _ensure_guild_roles(guild, logger=logger)
+
         mode = "full message tracking" if use_message_content else "mention/modal mode (message_content intent off)"
         msg = f"dc: logged in as {client.user} (ID: {client.user.id}) [{mode}]"
         if logger:
             logger.working(msg)
         else:
             print(msg, flush=True)
+
+    @client.event
+    async def on_guild_join(guild: discord.Guild):
+        await _ensure_guild_roles(guild, logger=logger)
 
     @client.event
     async def on_message(message: discord.Message):

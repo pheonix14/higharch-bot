@@ -14,43 +14,48 @@ Plug-and-play Discord bot and modular plugin runner built with `discord.py`.
   - `dm.py` - Direct Message delivery manager.
   - `msg.py` - Message manager for update routing (DM vs server), muting congratulations/updates, and user nicknames.
   - `register.py` - Interactive registration (`Name`, `College`, `Course`) and Unique ID (`HA-XXXX`) generation.
-  - `tracker.py` - Validates and tracks submissions (`id`, `title`, `description` > 60 characters, optional attachments).
-  - `profile.py` - Handles `profile`, `status`, `progress`, `profile card`, `rank`, `leaderboard`, and `posts`.
+  - `tracker.py` - Validates and tracks submissions (`id`, `title`, `description` > 60 characters, optional attachments) and enforces Monarch tick verification.
+  - `roles.py` - Auto-creates `Monarch` and colored rank roles (`Rising Builder`, `Skilled Builder`, `Elite Builder`) and syncs milestones.
+  - `certificate.py` - Renders **The Wall of Monarch** PNG certificates and colored rank-climb embeds.
+  - `portfolio.py` - Generates downloadable `.pdf`, `.md`, and `.txt` project portfolio documents.
+  - `profile.py` - Handles `profile`, `status`, `progress`, `profile card`, `rank`, `leaderboard`, `posts`, and `projects`.
   - `card.py` - Renders PNG profile cards with selectable backgrounds (`assets/cards/`) and handles `pcc` customization.
-  - `commands.py` - Routes `@bot` mention commands, `invite`, and `help`.
+  - `commands.py` - Routes prefix (`!`) and `@bot` mention commands, `invite`, and `help`.
   - `slash.py` - Registers and handles `/` Discord slash commands.
   - `dc.py` - Discord client runner with slash-command sync and privileged-intent fallback.
   - `ghub.py`, `glab.py` - GitHub and GitLab plugin stubs.
 - `sector/` - Optional drop-in plugin folder.
 
-## Commands (Slash & Mention)
+## Commands (Slash, Prefix & Mention)
 
-Use `/` slash commands or tag the bot before a command (for example `/register` or `@archy register`):
+Use `/` slash commands, the server prefix (default `!`, e.g. `!portfolio` or `!mute`), or tag the bot before a command (for example `/register` or `@archy register`):
 
-- `/register` | `@bot register` - Register with Name, College, and Course to get a Unique ID
+- `/register` | `!register` - Register with Name, College, and Course to get a Unique ID
 - `/post` - Submit a tracked post (`title`, `description` > 60 chars, optional `unique_id` and `attachment`)
-- `/posts` | `@bot posts` - View your recent tracked posts
-- `/projects` | `@bot projects [@member]` - Show list of tracked projects
-- `/p` | `/profile` | `@bot p` | `@bot profile` - View your profile (or another member via `/profile member`)
-- `/status` | `@bot status` - View your account and last post status
-- `/pr` | `/progress` | `@bot pr` | `@bot progress` - View your tracked posts, XP, and level
-- `/pc` | `/profile_card` | `@bot pc` | `@bot profile card` - View your visual profile card
-- `/pcc` | `@bot pcc` - Customize profile card background (`1` Halftone / `2` Ink Wash) and colors
-- `/rank` | `@bot rank` - View your leaderboard rank
-- `/leaderboard` | `@bot leaderboard` - View the top users leaderboard
-- `/nickname <name>` | `@bot nickname <name>` - Set your nickname (or `clear`)
-- `/mute` | `@bot mute` - Mute updates such as congratulations
-- `/unmute` | `@bot unmute` - Unmute updates
-- `/dm <enabled>` | `@bot dm on` / `dm off` - Wire updates to your DMs or server channel
-- `/settings` | `@bot settings` - View your nickname, mute, and DM settings
-- `/ping` | `@bot ping` - Check bot responsiveness and latency
-- `/invite` | `@bot invite` - Get the bot invite link (with `applications.commands` scope)
-- `/help` | `@bot help` - Show paginated command guide
-- `/set_channel` | `@bot setchannel [#channel]` - Lock all commands to a single channel
-- `/clear_channel` | `@bot clearchannel` - Allow commands in all channels
-- `/set_role` | `@bot setrole [@role]` - Set verifier role tagged on new posts
-- `/set_verified_emoji` | `@bot setemoji <emoji>` - Set verified tick emoji reaction
-- `/server_settings` | `@bot serversettings` - View server channel/role/reaction settings
+- `/posts` | `!posts` - View your recent tracked posts
+- `/projects` | `!projects [@member]` - Show list of tracked projects
+- `/portfolio` | `!portfolio [@member] [pdf|md|txt]` - Generate a document listing all built projects with descriptions
+- `/roles` | `!roles` - View Monarch verifier setup, rank role tiers (`Rising Builder` @ 10, `Skilled Builder` @ 20, `Elite Builder` @ 30), and progress
+- `/p` | `/profile` | `!p` | `!profile` - View your profile (or another member via `/profile member`)
+- `/status` | `!status` - View your account and last post status
+- `/pr` | `/progress` | `!pr` | `!progress` - View your tracked posts, XP, and level
+- `/pc` | `/profile_card` | `!pc` | `!profile card` - View your visual profile card
+- `/pcc` | `!pcc` - Customize profile card background (`1` Halftone / `2` Ink Wash) and colors
+- `/rank` | `!rank` - View your leaderboard rank
+- `/leaderboard` | `!leaderboard` - View the top users leaderboard
+- `/nickname <name>` | `!nickname <name>` - Set your nickname (used across embeds, cards, certificates, and portfolios)
+- `/mute` | `!mute` - Mute all bot notifications, updates, and rank-climb certificates
+- `/unmute` | `!unmute` - Unmute notifications
+- `/dm <enabled>` | `!dm on` / `dm off` - Wire updates to your DMs or server channel
+- `/settings` | `!settings` - View your nickname, mute, and DM settings
+- `/ping` | `!ping` - Check bot responsiveness and latency
+- `/invite` | `!invite` - Get the bot invite link (includes `Manage Roles` and `Add Reactions`)
+- `/help` | `!help` - Show paginated command guide
+- `/setup_roles` | `!setuproles` - Create/verify `Monarch` and the 3 colored rank roles
+- `/role_options` | `!roleoptions <enable|disable|mode verified|mode all|stack on|stack off|sync>` - Configure rank role behavior
+- `/set_rank_role` | `!setrankrole <rising|skilled|elite> [@role] [#HEX] [threshold]` - Customize a rank tier
+- `/set_prefix` | `!setprefix <prefix>` - Customize the server command prefix
+- `/set_channel` | `/clear_channel` | `/set_role` | `/set_verified_emoji` | `/server_settings` - Server admin configuration
 
 ## Post Tracking Format
 

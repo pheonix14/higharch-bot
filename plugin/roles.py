@@ -246,6 +246,29 @@ async def sync_member_rank(guild, member, user_record: dict | None = None, logge
     )
 
 
+async def sync_all_guild_ranks(guild, logger=None) -> tuple[int, list[str]]:
+    """Sync rank roles for all registered members currently present in guild."""
+    if guild is None or db is None:
+        return 0, ["Guild or database unavailable."]
+    synced = 0
+    warnings: list[str] = []
+    for user in db.list_users():
+        uid = int(user["discord_id"]) if str(user["discord_id"]).isdigit() else None
+        member = guild.get_member(uid) if uid is not None and hasattr(guild, "get_member") else None
+        if member is None and uid is not None and hasattr(guild, "fetch_member"):
+            try:
+                member = await guild.fetch_member(uid)
+            except discord.HTTPException:
+                member = None
+        if member is None:
+            continue
+        result = await sync_member_rank(guild, member, user_record=user, logger=logger)
+        synced += 1
+        if result.warning and result.warning not in warnings:
+            warnings.append(result.warning)
+    return synced, warnings
+
+
 def build_roles_embed(guild, member=None) -> discord.Embed:
     """Build an embed showing server rank roles, Monarch verifier role, and user progress."""
     if guild is None or db is None:

@@ -10,8 +10,10 @@ card = optional_import("card")
 cmd_mgr = optional_import("commands")
 db = optional_import("db")
 msg_mgr = optional_import("msg")
+portfolio = optional_import("portfolio")
 profile = optional_import("profile")
 register = optional_import("register")
+roles_mgr = optional_import("roles")
 tracker = optional_import("tracker")
 
 _ADMIN_SLASH_CMDS = frozenset({
@@ -20,6 +22,10 @@ _ADMIN_SLASH_CMDS = frozenset({
     "set_role",
     "set_verified_emoji",
     "server_settings",
+    "setup_roles",
+    "role_options",
+    "set_rank_role",
+    "set_prefix",
 })
 
 
@@ -225,6 +231,47 @@ def _register_tracking_commands(tree: app_commands.CommandTree, client: discord.
             return
         await interaction.response.send_message(embed=embed)
 
+    @tree.command(name="portfolio", description="Generate a document listing all built projects and descriptions")
+    @app_commands.describe(
+        member="Optional member whose portfolio to export",
+        format="Document format (defaults to PDF)",
+    )
+    @app_commands.choices(
+        format=[
+            app_commands.Choice(name="PDF Document (.pdf)", value="pdf"),
+            app_commands.Choice(name="Markdown (.md)", value="md"),
+            app_commands.Choice(name="Plain Text (.txt)", value="txt"),
+        ]
+    )
+    async def slash_portfolio(
+        interaction: discord.Interaction,
+        member: discord.Member | None = None,
+        format: app_commands.Choice[str] | None = None,
+    ):
+        if not await _require_plugin(interaction, portfolio, "portfolio"):
+            return
+        await interaction.response.defer()
+        target = member or interaction.user
+        chosen_fmt = format.value if format is not None else "pdf"
+        err, summary, buf, filename = portfolio.build_portfolio_payload(
+            target.id,
+            guild_id=interaction.guild_id,
+            fmt=chosen_fmt,
+            bot_mention=_bot_tag(client),
+            is_self=(target.id == interaction.user.id),
+        )
+        if err:
+            await interaction.followup.send(err, ephemeral=True)
+            return
+        await interaction.followup.send(summary, file=discord.File(buf, filename=filename))
+
+    @tree.command(name="roles", description="View Monarch verifier role, rank tiers, and your progress")
+    async def slash_roles(interaction: discord.Interaction):
+        if not await _require_plugin(interaction, roles_mgr, "roles"):
+            return
+        embed = roles_mgr.build_roles_embed(interaction.guild, member=interaction.user)
+        await interaction.response.send_message(embed=embed)
+
     @tree.command(name="post", description="Submit a tracked post (requires description > 60 characters)")
     @app_commands.describe(
         title="Post title",
@@ -303,7 +350,12 @@ def _register_message_and_utility_commands(tree: app_commands.CommandTree, clien
     @tree.command(name="help", description="Show all bot commands and post tracking format")
     async def slash_help(interaction: discord.Interaction):
         if await _require_plugin(interaction, cmd_mgr, "commands"):
-            embed, view = cmd_mgr.build_help_payload(_bot_tag(client), author_id=interaction.user.id)
+            prefix = (
+                db.get_guild_settings(str(interaction.guild_id)).get("prefix", "!")
+                if interaction.guild_id is not None and db is not None
+                else "!"
+            )
+            embed, view = cmd_mgr.build_help_payload(_bot_tag(client), author_id=interaction.user.id, prefix=prefix)
             await interaction.response.send_message(embed=embed, view=view)
 
 
@@ -324,17 +376,131 @@ def _register_admin_commands(tree: app_commands.CommandTree) -> None:
         db.set_guild_bot_channel(str(interaction.guild.id), "")
         await interaction.response.send_message("Command channel restriction cleared.", ephemeral=True)
 
-    @tree.command(name="set_role", description="Set the verifier role tagged on new posts (omit to reset to Admin)")
+    @tree.command(name="set_role", description="Set the verifier role tagged on new posts (omit to reset to Monarch)")
     @app_commands.describe(role="Role to tag and allow verifying posts")
     async def slash_set_role(interaction: discord.Interaction, role: discord.Role | None = None):
         if not await _require_admin_guild(interaction):
             return
         if role is None:
             db.set_guild_verify_role(str(interaction.guild.id), "")
-            await interaction.response.send_message("Verifier role cleared. Using default Admin role.", ephemeral=True)
+            if roles_mgr is not None:
+                monarch, warn = await roles_mgr.ensure_monarch_role(interaction.guild)
+                if monarch is not None:
+                    await interaction.response.send_message(
+                        f"Verifier role reset to default Monarch role ({monarch.mention}).",
+                        ephemeral=True,
+                    )
+                    return
+                if warn:
+                    await interaction.response.send_message(
+                        f"Verifier role reset to `Monarch` ({warn}).",
+                        ephemeral=True,
+                    )
+                    return
+            await interaction.response.send_message("Verifier role reset to default `Monarch` role.", ephemeral=True)
             return
         db.set_guild_verify_role(str(interaction.guild.id), str(role.id))
         await interaction.response.send_message(f"Verifier role set to {role.mention}.", ephemeral=True)
+
+    @tree.command(name="setup_roles", description="Create or verify Monarch and rank roles on this server")
+    async def slash_setup_roles(interaction: discord.Interaction):
+        if not await _require_admin_guild(interaction):
+            return
+        if not await _require_plugin(interaction, cmd_mgr, "commands"):
+            return
+        await interaction.response.defer(ephemeral=True)
+        summary = await cmd_mgr._cmd_setup_roles(interaction.guild)
+        await interaction.followup.send(summary, ephemeral=True)
+
+    @tree.command(name="role_options", description="Configure automatic rank role options and optionally sync members")
+    @app_commands.describe(
+        enabled="Enable or disable automatic rank roles",
+        count_mode="Count Monarch-verified projects or all tracked posts",
+        stack_roles="Keep lower rank roles when climbing instead of replacing them",
+        sync_now="Immediately sync rank roles for all registered server members",
+    )
+    @app_commands.choices(
+        count_mode=[
+            app_commands.Choice(name="Monarch-Verified Only (Default)", value="verified"),
+            app_commands.Choice(name="All Tracked Posts", value="all"),
+        ]
+    )
+    async def slash_role_options(
+        interaction: discord.Interaction,
+        enabled: bool | None = None,
+        count_mode: app_commands.Choice[str] | None = None,
+        stack_roles: bool | None = None,
+        sync_now: bool = False,
+    ):
+        if not await _require_admin_guild(interaction):
+            return
+        await interaction.response.defer(ephemeral=True)
+        db.set_guild_rank_options(
+            str(interaction.guild.id),
+            enabled=enabled,
+            count_mode=count_mode.value if count_mode is not None else None,
+            stack_roles=stack_roles,
+        )
+        notes = []
+        if enabled is not None:
+            notes.append(f"Auto rank roles: **{'Enabled' if enabled else 'Disabled'}**")
+        if count_mode is not None:
+            notes.append(f"Count mode: **{count_mode.value}**")
+        if stack_roles is not None:
+            notes.append(f"Stack roles: **{'On' if stack_roles else 'Off (replace)'}**")
+        if sync_now and roles_mgr is not None:
+            synced, warns = await roles_mgr.sync_all_guild_ranks(interaction.guild)
+            notes.append(f"Synced **{synced}** member(s)")
+            if warns:
+                notes.append(f"Warnings: {'; '.join(warns)}")
+        if not notes and cmd_mgr is not None:
+            await interaction.followup.send(cmd_mgr.build_server_settings_text(interaction.guild), ephemeral=True)
+            return
+        await interaction.followup.send("Updated role options:\n- " + "\n- ".join(notes), ephemeral=True)
+
+    @tree.command(name="set_rank_role", description="Customize a rank tier's Discord role, color, or project threshold")
+    @app_commands.describe(
+        rank="Which rank tier to update",
+        role="Optional existing Discord role to bind",
+        color="Optional hex color (e.g. #22C55E) or preset",
+        threshold="Optional project count milestone",
+    )
+    @app_commands.choices(
+        rank=[
+            app_commands.Choice(name="Rising Builder (default 10)", value="rising"),
+            app_commands.Choice(name="Skilled Builder (default 20)", value="skilled"),
+            app_commands.Choice(name="Elite Builder (default 30)", value="elite"),
+        ]
+    )
+    async def slash_set_rank_role(
+        interaction: discord.Interaction,
+        rank: app_commands.Choice[str],
+        role: discord.Role | None = None,
+        color: str | None = None,
+        threshold: app_commands.Range[int, 1, 1000] | None = None,
+    ):
+        if not await _require_admin_guild(interaction):
+            return
+        if not await _require_plugin(interaction, cmd_mgr, "commands"):
+            return
+        parts = [rank.value]
+        if role is not None:
+            parts.append(role.mention)
+        if color is not None:
+            parts.append(color)
+        if threshold is not None:
+            parts.append(str(threshold))
+        reply = await cmd_mgr._cmd_set_rank_role(interaction.guild, " ".join(parts))
+        await interaction.response.send_message(reply, ephemeral=True)
+
+    @tree.command(name="set_prefix", description="Change the bot command prefix for this server (default !)")
+    @app_commands.describe(prefix="New command prefix (1-5 non-whitespace characters)")
+    async def slash_set_prefix(interaction: discord.Interaction, prefix: str):
+        if not await _require_admin_guild(interaction):
+            return
+        if not await _require_plugin(interaction, cmd_mgr, "commands"):
+            return
+        await interaction.response.send_message(cmd_mgr._cmd_set_prefix(interaction.guild, prefix), ephemeral=True)
 
     @tree.command(name="set_verified_emoji", description="Set the verified tick emoji reaction (omit or 'clear' for default)")
     @app_commands.describe(emoji="Emoji or custom server emoji string")

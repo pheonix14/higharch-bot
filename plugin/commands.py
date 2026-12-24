@@ -12,15 +12,64 @@ card = optional_import("card")
 cred = optional_import("cred")
 db = optional_import("db")
 msg_mgr = optional_import("msg")
+portfolio = optional_import("portfolio")
 profile = optional_import("profile")
 register = optional_import("register")
+roles_mgr = optional_import("roles")
 tracker = optional_import("tracker")
 
 CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
 ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
 
-_ADMIN_CMD_NAMES = frozenset({"setchannel", "clearchannel", "serversettings", "server_settings", "setrole", "setemoji"})
-_ADMIN_CMD_PREFIXES = ("setchannel ", "setrole ", "setemoji ")
+_RANK_COLOR_PRESETS = {
+    "green": "#22C55E",
+    "emerald": "#10B981",
+    "blue": "#3B82F6",
+    "purple": "#A855F7",
+    "gold": "#F59E0B",
+    "crimson": "#7A0C2E",
+    "red": "#EF4444",
+    "dark": "#1E1E2E",
+}
+
+_ADMIN_CMD_NAMES = frozenset({
+    "setchannel",
+    "clearchannel",
+    "serversettings",
+    "server_settings",
+    "setrole",
+    "setemoji",
+    "setuproles",
+    "setup_roles",
+    "roleoptions",
+    "role_options",
+    "setrankrole",
+    "set_rank_role",
+    "setprefix",
+    "set_prefix",
+    "roles enable",
+    "roles disable",
+    "roles on",
+    "roles off",
+    "roles sync",
+    "roles mode verified",
+    "roles mode all",
+    "roles stack on",
+    "roles stack off",
+})
+_ADMIN_CMD_PREFIXES = (
+    "setchannel ",
+    "setrole ",
+    "setemoji ",
+    "roleoptions ",
+    "role_options ",
+    "setrankrole ",
+    "set_rank_role ",
+    "setprefix ",
+    "set_prefix ",
+    "roles mode ",
+    "roles stack ",
+)
 _MSG_BOOL_FLAGS = {
     "mute": ("handle_mute", True),
     "mute updates": ("handle_mute", True),
@@ -40,7 +89,7 @@ def build_invite_url() -> str:
     client_id = cred.get_cred("DISCORD_CLIENT_ID", "") if cred else ""
     return (
         f"https://discord.com/oauth2/authorize"
-        f"?client_id={client_id}&permissions=274877975552&scope=bot%20applications.commands"
+        f"?client_id={client_id}&permissions=275146460224&scope=bot%20applications.commands"
     )
 
 
@@ -75,64 +124,69 @@ def build_server_settings_text(guild) -> str:
         return "Storage plugin (`db.py`) is unavailable."
     cfg = db.get_guild_settings(str(guild.id))
     ch = f"<#{cfg['bot_channel_id']}>" if cfg.get("bot_channel_id") else "All channels (unrestricted)"
-    role = f"<@&{cfg['verify_role_id']}>" if cfg.get("verify_role_id") else "Default (Admin role / Administrators)"
+    role = f"<@&{cfg['verify_role_id']}>" if cfg.get("verify_role_id") else "`Monarch` (auto-created on first use)"
     emoji = cfg.get("verified_emoji") or "Default check tick"
+    prefix = cfg.get("prefix") or "!"
+    rank_state = "Enabled" if cfg.get("rank_roles_enabled", 1) else "Disabled"
+    count_mode = cfg.get("rank_count_mode", "verified")
+    stack_mode = "Stack" if cfg.get("rank_stack_roles", 0) else "Replace"
     return (
         f"**Server Settings - {guild.name}**\n"
+        f"- **Command Prefix:** `{prefix}`\n"
         f"- **Command Channel:** {ch}\n"
-        f"- **Verifier Role:** {role}\n"
-        f"- **Verified Reaction:** {emoji}"
+        f"- **Monarch / Verifier Role:** {role}\n"
+        f"- **Verified Reaction:** {emoji}\n"
+        f"- **Rank Roles:** {rank_state} (`mode: {count_mode}`, `roles: {stack_mode}`)"
     )
 
 
-def build_help_pages(tag: str = "@bot") -> list[discord.Embed]:
+def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed]:
     sections = [
         (
             "Bot Guide - Overview & Post Format",
-            f"Use `/` slash commands or tag {tag} before a command (example: `/register` or {tag} `register`).\n\n"
+            f"Use `/` slash commands, `{prefix}` prefix commands (like `{prefix}portfolio`), or tag {tag} before a command.\n\n"
             "**Tracking Posts Format** (attachments optional, description > 60 chars):\n"
             "```\n"
             "id: HA-1A2B\n"
             "title: Your title\n"
             "description: Your detailed description (more than 60 characters)...\n"
             "```\n"
-            "Admins / verifier role can click the tick reaction on a post to mark it verified.",
+            "Holders of the **Monarch** role can react with the tick on a post to verify it.",
         ),
         (
             "Bot Guide - Profile & Custom Cards",
-            f"- `/register` | {tag} `register` - Register and get a Unique ID\n"
-            f"- `/p` | `/profile` | {tag} `p` - View your profile\n"
-            f"- `/status` | {tag} `status` - Account and last post status\n"
-            f"- `/pr` | `/progress` | {tag} `pr` - Tracked posts, XP, and level\n"
-            f"- `/pc` | `/profile_card` | {tag} `pc` - Visual PNG profile card\n"
-            f"- `/pcc` | {tag} `pcc` - Customize card background and colors",
+            f"- `/register` | `{prefix}register` | {tag} `register` - Register and get a Unique ID\n"
+            f"- `/p` | `/profile` | `{prefix}profile` - View your profile\n"
+            f"- `/status` | `{prefix}status` - Account and last post status\n"
+            f"- `/pr` | `/progress` | `{prefix}pr` - Tracked posts, XP, and level\n"
+            f"- `/pc` | `/profile_card` | `{prefix}pc` - Visual PNG profile card\n"
+            f"- `/pcc` | `{prefix}pcc` - Customize card background and colors",
         ),
         (
-            "Bot Guide - Tracking & Leaderboard",
+            "Bot Guide - Tracking, Portfolio & Ranks",
             f"- `/post` - Submit tracked post (description > 60 chars)\n"
-            f"- `/posts` | {tag} `posts` - View your recent tracked posts\n"
-            f"- `/projects` | {tag} `projects` - List tracked projects\n"
-            f"- `/rank` | {tag} `rank` - View your leaderboard rank\n"
-            f"- `/leaderboard` | {tag} `leaderboard` - Top users leaderboard",
+            f"- `/posts` | `{prefix}posts` - View your recent tracked posts\n"
+            f"- `/projects` | `{prefix}projects` - List tracked projects\n"
+            f"- `/portfolio` | `{prefix}portfolio` - Download a document of all projects & descriptions\n"
+            f"- `/roles` | `{prefix}roles` - View Monarch & rank roles (10 / 20 / 30 projects)\n"
+            f"- `/rank` | `/leaderboard` - Leaderboard rank & top builders",
         ),
         (
             "Bot Guide - Messages, DM & Utility",
-            f"- `/nickname` | {tag} `nickname <name>` - Set or clear nickname\n"
-            f"- `/mute` | {tag} `mute` - Mute updates/congratulations\n"
-            f"- `/unmute` | {tag} `unmute` - Unmute updates\n"
-            f"- `/dm` | {tag} `dm on` / `dm off` - Wire updates to DM or server\n"
-            f"- `/settings` | {tag} `settings` - View message settings\n"
-            f"- `/ping` | {tag} `ping` - Check bot latency\n"
-            f"- `/invite` | {tag} `invite` - Get bot invite link\n"
-            f"- `/help` | {tag} `help` - Show this help menu",
+            f"- `/nickname` | `{prefix}nickname <name>` - Set or clear nickname (used in embeds & certificates)\n"
+            f"- `/mute` | `{prefix}mute` - Mute all bot notifications & certificates\n"
+            f"- `/unmute` | `{prefix}unmute` - Unmute notifications\n"
+            f"- `/dm` | `{prefix}dm on` / `dm off` - Wire updates to DM or server\n"
+            f"- `/settings` | `{prefix}settings` - View message settings\n"
+            f"- `/ping` | `/invite` | `/help` - Bot status, invite link, and guide",
         ),
         (
             "Bot Guide - Server & Admin Setup",
-            f"- `/set_channel` | {tag} `setchannel [#channel]` - Lock all commands to one channel\n"
-            f"- `/clear_channel` | {tag} `clearchannel` - Allow commands in all channels\n"
-            f"- `/set_role` | {tag} `setrole [@role]` - Set verifier role for posts (empty to clear)\n"
-            f"- `/set_verified_emoji` | {tag} `setemoji <emoji>` - Set custom verified tick emoji\n"
-            f"- `/server_settings` | {tag} `serversettings` - View server configuration",
+            f"- `/setup_roles` | `{prefix}setuproles` - Create Monarch & rank roles\n"
+            f"- `/role_options` | `{prefix}roleoptions <enable|disable|mode|stack|sync>` - Configure rank role options\n"
+            f"- `/set_rank_role` | `{prefix}setrankrole <tier> [@role] [#HEX] [threshold]` - Customize rank tiers\n"
+            f"- `/set_prefix` | `{prefix}setprefix <prefix>` - Change command prefix\n"
+            f"- `/set_channel` | `/clear_channel` | `/set_role` | `/set_verified_emoji` | `/server_settings`",
         ),
     ]
     total = len(sections)
@@ -190,13 +244,15 @@ class HelpView(discord.ui.View):
         await interaction.response.edit_message(embed=self.pages[self.index], view=self)
 
 
-def build_help_payload(tag: str, author_id: int) -> tuple[discord.Embed, HelpView]:
-    pages = build_help_pages(tag)
+def build_help_payload(tag: str, author_id: int, prefix: str = "!") -> tuple[discord.Embed, HelpView]:
+    pages = build_help_pages(tag, prefix=prefix)
     return pages[0], HelpView(pages, author_id=author_id)
 
 
 async def handle_help(bot, message) -> None:
-    embed, view = build_help_payload(_bot_mention(bot), author_id=message.author.id)
+    guild = getattr(message, "guild", None)
+    prefix = db.get_guild_settings(str(guild.id)).get("prefix", "!") if guild is not None and db is not None else "!"
+    embed, view = build_help_payload(_bot_mention(bot), author_id=message.author.id, prefix=prefix)
     await message.reply(embed=embed, view=view)
 
 
@@ -214,9 +270,15 @@ async def _cmd_set_channel(message, arg: str, logger=None) -> str:
 
 
 async def _cmd_set_role(message, arg: str, logger=None) -> str:
-    if not arg or arg.lower() in ("clear", "reset", "none"):
+    if not arg or arg.lower() in ("clear", "reset", "none", "monarch"):
         db.set_guild_verify_role(str(message.guild.id), "")
-        return "Verifier role cleared. Using default Admin role."
+        if roles_mgr is not None:
+            role, warn = await roles_mgr.ensure_monarch_role(message.guild, logger=logger)
+            if role is not None:
+                return f"Verifier role reset to default Monarch role ({role.mention})."
+            if warn:
+                return f"Verifier role reset to default `Monarch` ({warn})."
+        return "Verifier role reset to default `Monarch` role."
 
     guild = message.guild
     match = ROLE_MENTION_RE.search(arg)
@@ -242,6 +304,119 @@ async def _cmd_set_emoji(message, arg: str) -> str:
     return f"Verified reaction emoji set to {arg}."
 
 
+async def _cmd_setup_roles(guild, logger=None) -> str:
+    if roles_mgr is None:
+        return "`roles` plugin is currently disabled."
+    monarch, m_warn = await roles_mgr.ensure_monarch_role(guild, logger=logger)
+    rank_map, r_warns = await roles_mgr.ensure_rank_roles(guild, logger=logger)
+    lines = ["**Role Setup Summary**"]
+    if monarch is not None:
+        lines.append(f"- **Monarch Verifier:** {monarch.mention}")
+    elif m_warn:
+        lines.append(f"- **Monarch Verifier:** {m_warn}")
+    for tier in db.get_rank_tiers(str(guild.id)):
+        role = rank_map.get(tier["rank_key"])
+        if role is not None:
+            lines.append(f"- **{tier['threshold']} Projects:** {role.mention} (`{tier['color_hex']}`)")
+    if r_warns:
+        lines.append(f"- **Warnings:** {'; '.join(r_warns)}")
+    return "\n".join(lines)
+
+
+async def _cmd_role_options(guild, arg: str, logger=None) -> str:
+    tokens = [t.lower() for t in arg.split() if t]
+    if not tokens:
+        return (
+            "Usage: `roleoptions <enable|disable|mode verified|mode all|stack on|stack off|sync>`"
+        )
+
+    action = tokens[0]
+    if action in ("enable", "on"):
+        db.set_guild_rank_options(str(guild.id), enabled=True)
+        return "Automatic rank roles are now **enabled**."
+    if action in ("disable", "off"):
+        db.set_guild_rank_options(str(guild.id), enabled=False)
+        return "Automatic rank roles are now **disabled**."
+    if action == "mode" and len(tokens) >= 2 and tokens[1] in ("verified", "all"):
+        db.set_guild_rank_options(str(guild.id), count_mode=tokens[1])
+        return f"Rank role counting mode set to **{tokens[1]}** projects."
+    if action == "stack" and len(tokens) >= 2 and tokens[1] in ("on", "off", "true", "false"):
+        stack = tokens[1] in ("on", "true")
+        db.set_guild_rank_options(str(guild.id), stack_roles=stack)
+        return f"Rank role stacking is now **{'enabled' if stack else 'disabled (replace lower tiers)'}**."
+    if action == "sync":
+        if roles_mgr is None:
+            return "`roles` plugin is currently disabled."
+        synced, warns = await roles_mgr.sync_all_guild_ranks(guild, logger=logger)
+        warn_note = f"\nWarnings: {'; '.join(warns)}" if warns else ""
+        return f"Synced rank roles for **{synced}** server member(s).{warn_note}"
+    return "Invalid option. Use `enable`, `disable`, `mode verified|all`, `stack on|off`, or `sync`."
+
+
+async def _cmd_set_rank_role(guild, arg: str) -> str:
+    tokens = arg.split()
+    if not tokens or tokens[0].lower() not in ("rising", "skilled", "elite"):
+        return "Usage: `setrankrole <rising|skilled|elite> [@role] [#HEX|color] [threshold]`"
+
+    rank_key = tokens[0].lower()
+    role_id = None
+    color_hex = None
+    threshold = None
+
+    for tok in tokens[1:]:
+        match = ROLE_MENTION_RE.search(tok)
+        if match:
+            role_id = match.group(1)
+            continue
+        if tok.isdigit() and int(tok) >= 1:
+            threshold = int(tok)
+            continue
+        low = tok.lower()
+        if low in _RANK_COLOR_PRESETS:
+            color_hex = _RANK_COLOR_PRESETS[low]
+            continue
+        norm = roles_mgr.normalize_hex(tok) if roles_mgr is not None else None
+        if norm:
+            color_hex = norm
+            continue
+        return f"Unrecognized argument `{tok}`. Pass `@role`, `#RRGGBB`/color preset, or a project threshold."
+
+    if role_id is None and color_hex is None and threshold is None:
+        return "Specify at least one change: `@role`, `#HEX`, or project `threshold`."
+
+    updated = db.upsert_rank_tier(
+        str(guild.id),
+        rank_key,
+        role_id=role_id,
+        color_hex=color_hex,
+        threshold=threshold,
+    )
+    if color_hex and roles_mgr is not None and updated.get("role_id"):
+        target_role = roles_mgr._find_role_in_guild(guild, role_id=updated["role_id"])
+        if target_role is not None and hasattr(target_role, "edit"):
+            try:
+                await target_role.edit(
+                    colour=roles_mgr.parse_hex_color(color_hex),
+                    reason=f"Updated {rank_key} rank role color",
+                )
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+
+    role_txt = f"<@&{updated['role_id']}>" if updated.get("role_id") else updated["role_name"]
+    return (
+        f"Updated **{updated['role_name']}** (`{rank_key}`): "
+        f"role {role_txt} | color `{updated['color_hex']}` | threshold **{updated['threshold']}** projects."
+    )
+
+
+def _cmd_set_prefix(guild, arg: str) -> str:
+    cleaned = arg.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned) or len(cleaned) > 5:
+        return "Prefix must be 1 to 5 non-whitespace characters (example: `!` or `?`)."
+    db.set_guild_prefix(str(guild.id), cleaned)
+    return f"Command prefix updated to `{cleaned}`."
+
+
 async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None) -> None:
     guild = getattr(message, "guild", None)
     if guild is None:
@@ -265,6 +440,19 @@ async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None)
         reply = await _cmd_set_role(message, normalized[len("setrole"):].strip(), logger=logger)
     elif cmd == "setemoji" or cmd.startswith("setemoji "):
         reply = await _cmd_set_emoji(message, normalized[len("setemoji"):].strip())
+    elif cmd in ("setuproles", "setup_roles"):
+        reply = await _cmd_setup_roles(guild, logger=logger)
+    elif cmd in ("roleoptions", "role_options") or cmd.startswith(("roleoptions ", "role_options ")):
+        prefix_len = len("role_options") if cmd.startswith("role_options") else len("roleoptions")
+        reply = await _cmd_role_options(guild, normalized[prefix_len:].strip(), logger=logger)
+    elif cmd.startswith("roles "):
+        reply = await _cmd_role_options(guild, normalized[len("roles"):].strip(), logger=logger)
+    elif cmd in ("setrankrole", "set_rank_role") or cmd.startswith(("setrankrole ", "set_rank_role ")):
+        prefix_len = len("set_rank_role") if cmd.startswith("set_rank_role") else len("setrankrole")
+        reply = await _cmd_set_rank_role(guild, normalized[prefix_len:].strip())
+    elif cmd in ("setprefix", "set_prefix") or cmd.startswith(("setprefix ", "set_prefix ")):
+        prefix_len = len("set_prefix") if cmd.startswith("set_prefix") else len("setprefix")
+        reply = _cmd_set_prefix(guild, normalized[prefix_len:].strip())
     else:
         reply = build_server_settings_text(guild)
     await message.reply(reply)
@@ -288,14 +476,73 @@ def _profile_handlers() -> dict[str, object]:
     }
 
 
-def _is_recognized_mention(cmd: str) -> bool:
+def _is_recognized_command(cmd: str) -> bool:
     return (
         _is_admin_command(cmd)
         or cmd in _MSG_BOOL_FLAGS
-        or cmd in ("register", "settings", "nickname", "set nickname", "pcc", "ping", "invite", "help", "")
-        or cmd in ("profile card", "pc", "profile", "p", "status", "progress", "pr", "rank", "leaderboard", "posts", "projects")
-        or cmd.startswith(("nickname ", "set nickname ", "pcc ", "projects "))
+        or cmd in (
+            "register",
+            "settings",
+            "nickname",
+            "set nickname",
+            "pcc",
+            "ping",
+            "invite",
+            "help",
+            "roles",
+            "portfolio",
+        )
+        or cmd in (
+            "profile card",
+            "pc",
+            "profile",
+            "p",
+            "status",
+            "progress",
+            "pr",
+            "rank",
+            "leaderboard",
+            "posts",
+            "projects",
+        )
+        or cmd.startswith((
+            "nickname ",
+            "set nickname ",
+            "pcc ",
+            "projects ",
+            "portfolio ",
+        ))
     )
+
+
+def _is_recognized_mention(cmd: str) -> bool:
+    return cmd == "" or _is_recognized_command(cmd)
+
+
+def extract_prefix_command(content: str, prefix: str = "!") -> str | None:
+    """Extract a recognized command string after prefix, or return None."""
+    if not content or not prefix or not content.startswith(prefix):
+        return None
+    remainder = content[len(prefix):]
+    if not remainder or remainder[0].isspace():
+        return None
+    normalized = " ".join(remainder.split())
+    if _is_recognized_command(normalized.lower()):
+        return normalized
+    return None
+
+
+def _parse_portfolio_args(bot, message, raw_args: str) -> tuple[object | None, str]:
+    bot_id = getattr(getattr(bot, "user", None), "id", None)
+    other_mentions = [m for m in getattr(message, "mentions", []) or [] if getattr(m, "id", None) != bot_id]
+    target_member = other_mentions[0] if other_mentions else None
+    fmt = "pdf"
+    for tok in raw_args.split():
+        if tok.startswith("<@") and tok.endswith(">"):
+            continue
+        if tok.lower() in ("pdf", "md", "txt"):
+            fmt = tok.lower()
+    return target_member, fmt
 
 
 async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
@@ -324,6 +571,22 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
             await message.reply("`register` plugin is currently disabled.")
             return
         await register.handle_register(bot, message, logger=logger)
+        return
+
+    if cmd == "portfolio" or cmd.startswith("portfolio "):
+        if portfolio is None:
+            await message.reply("`portfolio` plugin is currently disabled.")
+            return
+        target_member, fmt = _parse_portfolio_args(bot, message, normalized[len("portfolio"):].strip())
+        await portfolio.handle_portfolio(message, target_member=target_member, fmt=fmt, bot_mention=tag)
+        return
+
+    if cmd == "roles":
+        if roles_mgr is None:
+            await message.reply("`roles` plugin is currently disabled.")
+            return
+        embed = roles_mgr.build_roles_embed(getattr(message, "guild", None), member=getattr(message, "author", None))
+        await message.reply(embed=embed)
         return
 
     if cmd == "projects" or cmd.startswith("projects "):
