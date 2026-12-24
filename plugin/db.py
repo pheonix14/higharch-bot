@@ -2,10 +2,28 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import sqlite3
+import threading
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data.db"
+_DEFAULT_DB = Path(__file__).resolve().parent.parent / "data.db"
+DB_PATH = Path(os.environ["HIGHARCH_DB_PATH"]) if os.environ.get("HIGHARCH_DB_PATH") else _DEFAULT_DB
+_DB_LOCK = threading.RLock()
+
+
+class BuildClubError(Exception):
+    """Raised when a Build Club ID link fails validation or conflicts."""
+
+
+def normalize_build_club_id(raw: str) -> str:
+    """Validate and normalize a Build Club ID (e.g. 'bcl-aot-0154' -> 'BCL-AOT-0154')."""
+    clean = str(raw or "").strip().upper()
+    if not clean or len(clean) < 2 or len(clean) > 64 or any(ch.isspace() for ch in clean):
+        raise BuildClubError(
+            "Build Club ID must be 2-64 non-whitespace characters (e.g. `BCL-AOT-0154`)."
+        )
+    return clean
 
 _USER_MIGRATIONS = {
     "nickname": "TEXT NOT NULL DEFAULT ''",
@@ -31,6 +49,7 @@ _GUILD_MIGRATIONS = {
     "rank_roles_enabled": "INTEGER NOT NULL DEFAULT 1",
     "rank_count_mode": "TEXT NOT NULL DEFAULT 'verified'",
     "rank_stack_roles": "INTEGER NOT NULL DEFAULT 0",
+    "wom_channel_id": "TEXT NOT NULL DEFAULT ''",
 }
 
 DEFAULT_RANK_TIERS = (
@@ -47,6 +66,7 @@ _ALLOWED_GUILD_COLUMNS = frozenset({
     "rank_roles_enabled",
     "rank_count_mode",
     "rank_stack_roles",
+    "wom_channel_id",
 })
 _ALLOWED_CARD_COLUMNS = frozenset({"card_bg", "card_color", "card_code_color"})
 _ALLOWED_RANK_KEYS = frozenset({tier[0] for tier in DEFAULT_RANK_TIERS})
@@ -54,16 +74,19 @@ _ALLOWED_RANK_KEYS = frozenset({tier[0] for tier in DEFAULT_RANK_TIERS})
 
 @contextmanager
 def _connect():
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
-    conn.row_factory = sqlite3.Row
-    try:
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+    with _DB_LOCK:
+        Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(DB_PATH, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 10000")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
 
 def _ensure_columns(conn: sqlite3.Connection, table: str, migrations: dict[str, str]) -> None:
@@ -76,6 +99,8 @@ def _ensure_columns(conn: sqlite3.Connection, table: str, migrations: dict[str, 
 def init_db() -> None:
     """Create database tables and apply any missing column migrations."""
     with _connect() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS users (
@@ -130,11 +155,26 @@ def init_db() -> None:
                 prefix TEXT NOT NULL DEFAULT '!',
                 rank_roles_enabled INTEGER NOT NULL DEFAULT 1,
                 rank_count_mode TEXT NOT NULL DEFAULT 'verified',
-                rank_stack_roles INTEGER NOT NULL DEFAULT 0
+                rank_stack_roles INTEGER NOT NULL DEFAULT 0,
+                wom_channel_id TEXT NOT NULL DEFAULT ''
             )
             """
         )
         _ensure_columns(conn, "guild_settings", _GUILD_MIGRATIONS)
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS build_club_links (
+                guild_id TEXT NOT NULL,
+                discord_id TEXT NOT NULL,
+                build_club_id TEXT NOT NULL,
+                club_name TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (guild_id, discord_id),
+                UNIQUE (guild_id, build_club_id)
+            )
+            """
+        )
 
         conn.execute(
             """
@@ -384,6 +424,26 @@ def list_users() -> list[dict]:
         return [dict(r) for r in rows]
 
 
+def add_user_xp(discord_id: str, delta: int) -> dict | None:
+    """Atomically add XP points to a user and return the updated record."""
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE users SET xp = MAX(0, xp + ?) WHERE discord_id = ?",
+            (int(delta), str(discord_id)),
+        )
+        row = conn.execute("SELECT * FROM users WHERE discord_id = ?", (str(discord_id),)).fetchone()
+        return dict(row) if row else None
+
+
+def get_all_ranked_users() -> list[dict]:
+    """Return all registered users ordered by leaderboard rank."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM users ORDER BY xp DESC, posts_count DESC, created_at ASC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def get_projects(
     guild_id: str | None = None,
     discord_id: str | None = None,
@@ -424,6 +484,7 @@ def get_guild_settings(guild_id: str) -> dict:
             data.setdefault("rank_roles_enabled", 1)
             data.setdefault("rank_count_mode", "verified")
             data.setdefault("rank_stack_roles", 0)
+            data.setdefault("wom_channel_id", "")
             return data
     return {
         "guild_id": str(guild_id),
@@ -434,6 +495,7 @@ def get_guild_settings(guild_id: str) -> dict:
         "rank_roles_enabled": 1,
         "rank_count_mode": "verified",
         "rank_stack_roles": 0,
+        "wom_channel_id": "",
     }
 
 
@@ -466,6 +528,118 @@ def set_guild_verified_emoji(guild_id: str, emoji: str) -> None:
 def set_guild_prefix(guild_id: str, prefix: str) -> None:
     cleaned = (prefix or "").strip() or "!"
     _upsert_guild_setting(guild_id, "prefix", cleaned)
+
+
+def set_guild_wom_channel(guild_id: str, channel_id: str) -> None:
+    _upsert_guild_setting(guild_id, "wom_channel_id", str(channel_id or ""))
+
+
+def set_build_club_id(
+    guild_id: str,
+    discord_id: str,
+    build_club_id: str,
+    club_name: str | None = None,
+) -> dict:
+    """Link a unique per-guild Build Club ID to a Discord account."""
+    gid = str(guild_id)
+    uid = str(discord_id)
+    clean_id = normalize_build_club_id(build_club_id)
+    clean_name = club_name.strip() if club_name and club_name.strip() else ""
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        owner = conn.execute(
+            "SELECT discord_id FROM build_club_links WHERE guild_id = ? AND build_club_id = ?",
+            (gid, clean_id),
+        ).fetchone()
+        if owner and owner["discord_id"] != uid:
+            raise BuildClubError(
+                f"Build Club ID `{clean_id}` is already linked to <@{owner['discord_id']}>."
+            )
+        existing = conn.execute(
+            "SELECT build_club_id, club_name FROM build_club_links WHERE guild_id = ? AND discord_id = ?",
+            (gid, uid),
+        ).fetchone()
+        if not clean_name and existing and existing["build_club_id"] == clean_id:
+            clean_name = existing["club_name"]
+
+        conn.execute(
+            """
+            INSERT INTO build_club_links (guild_id, discord_id, build_club_id, club_name, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id, discord_id) DO UPDATE SET
+                build_club_id = excluded.build_club_id,
+                club_name = excluded.club_name,
+                updated_at = excluded.updated_at
+            """,
+            (gid, uid, clean_id, clean_name, now),
+        )
+        row = conn.execute(
+            "SELECT * FROM build_club_links WHERE guild_id = ? AND discord_id = ?",
+            (gid, uid),
+        ).fetchone()
+        return dict(row)
+
+
+def clear_build_club_id(guild_id: str, discord_id: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM build_club_links WHERE guild_id = ? AND discord_id = ?",
+            (str(guild_id), str(discord_id)),
+        )
+        return cur.rowcount > 0
+
+
+def admin_unlink_build_club(
+    guild_id: str,
+    *,
+    discord_id: str | None = None,
+    build_club_id: str | None = None,
+) -> int:
+    gid = str(guild_id)
+    with _connect() as conn:
+        if discord_id is not None:
+            cur = conn.execute(
+                "DELETE FROM build_club_links WHERE guild_id = ? AND discord_id = ?",
+                (gid, str(discord_id)),
+            )
+            return cur.rowcount
+        if build_club_id is not None:
+            cur = conn.execute(
+                "DELETE FROM build_club_links WHERE guild_id = ? AND build_club_id = ?",
+                (gid, build_club_id.strip().upper()),
+            )
+            return cur.rowcount
+    return 0
+
+
+def get_build_club_link(guild_id: str, discord_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM build_club_links WHERE guild_id = ? AND discord_id = ?",
+            (str(guild_id), str(discord_id)),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_link_by_build_club_id(guild_id: str, build_club_id: str) -> dict | None:
+    clean = str(build_club_id or "").strip().upper()
+    if not clean:
+        return None
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM build_club_links WHERE guild_id = ? AND build_club_id = ?",
+            (str(guild_id), clean),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_build_club_links(guild_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM build_club_links WHERE guild_id = ? ORDER BY build_club_id ASC",
+            (str(guild_id),),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def set_guild_rank_options(
