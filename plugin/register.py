@@ -8,6 +8,7 @@ from _utils import bot_mention as _get_bot_mention
 from _utils import optional_import
 
 db = optional_import("db")
+wom = optional_import("wom")
 
 _active_registrations: set[str] = set()
 
@@ -92,6 +93,13 @@ class RegisterModal(discord.ui.Modal, title="User Registration"):
                 self.course_input.value,
             )
         )
+        if wom is not None and getattr(interaction, "guild", None) is not None:
+            await wom.post_wom_join_list(
+                interaction.guild,
+                interaction.user,
+                event_label="New Builder Registered",
+                logger=self.logger,
+            )
 
 
 class RegisterView(discord.ui.View):
@@ -199,6 +207,13 @@ async def handle_register(bot, message, logger=None) -> None:
         await message.channel.send(
             _format_success(message.author.mention, unique_id, answers["name"], answers["college"], answers["course"])
         )
+        if wom is not None and getattr(message, "guild", None) is not None:
+            await wom.post_wom_join_list(
+                message.guild,
+                message.author,
+                event_label="New Builder Registered",
+                logger=logger,
+            )
     finally:
         _active_registrations.discard(user_id)
 

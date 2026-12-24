@@ -6,13 +6,26 @@ db = optional_import("db")
 dm = optional_import("dm")
 
 
+def _build_send_kwargs(content: str | None, embed=None, file_factory=None) -> dict:
+    kwargs: dict = {}
+    if content is not None:
+        kwargs["content"] = content
+    if embed is not None:
+        kwargs["embed"] = embed
+    if file_factory is not None:
+        kwargs["file"] = file_factory()
+    return kwargs
+
+
 async def send_update(
     user_record: dict | None,
     message,
-    content: str,
+    content: str | None = None,
     logger=None,
     author=None,
     reply_fn=None,
+    embed=None,
+    file_factory=None,
 ) -> str:
     """Deliver congratulations/update messages honoring mute and DM preferences."""
     target_author = author if author is not None else getattr(message, "author", None)
@@ -25,14 +38,19 @@ async def send_update(
         return "muted"
 
     if user_record and user_record.get("dm_mode"):
-        if dm is not None and await dm.send_dm(target_author, content=content, logger=logger):
-            return "dm"
+        if dm is not None:
+            dm_file = file_factory() if file_factory is not None else None
+            if await dm.send_dm(target_author, content=content, embed=embed, file=dm_file, logger=logger):
+                return "dm"
         if send_reply is not None:
-            await send_reply(f"(DM unavailable; sent here instead)\n{content}")
+            fallback_text = "(DM unavailable; sent here instead)"
+            if content:
+                fallback_text = f"{fallback_text}\n{content}"
+            await send_reply(**_build_send_kwargs(fallback_text, embed=embed, file_factory=file_factory))
         return "server_fallback"
 
     if send_reply is not None:
-        await send_reply(content)
+        await send_reply(**_build_send_kwargs(content, embed=embed, file_factory=file_factory))
     return "server"
 
 
@@ -53,8 +71,11 @@ def apply_mute(discord_id: str | int, muted: bool, bot_mention: str = "@bot", lo
     db.set_updates_muted(str(discord_id), muted)
     state = "muted" if muted else "unmuted"
     if logger:
-        logger.working(f"msg: {user['unique_id']} updates {state}")
-    return f"Updates (such as congratulations) are now **{state}** for `{user['unique_id']}`."
+        logger.working(f"msg: {user['unique_id']} notifications {state}")
+    return (
+        f"All bot notifications (post updates, verifications, and rank-climb certificates) "
+        f"are now **{state}** for `{user['unique_id']}`."
+    )
 
 
 async def apply_dm_mode(discord_user, dm_enabled: bool, bot_mention: str = "@bot", logger=None) -> str:

@@ -1,0 +1,15 @@
+.git/
+.worktrees/
+.godmode/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.db
+*.db-shm
+*.db-wal
+.env
+.pytest_cache/
+.ruff_cache/
+tests/
+docs/

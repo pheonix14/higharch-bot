@@ -12,6 +12,7 @@ from _utils import is_set as _is_set
 from _utils import optional_import
 
 db = optional_import("db")
+taskq = optional_import("taskq")
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets" / "cards"
 CARD_WIDTH = 1000
@@ -369,8 +370,7 @@ def _draw_info_bar(
         draw.text((cx, info_box[1] + 62), fitted_val, fill=(255, 255, 255, 255), font=val_font, anchor="mm")
 
 
-async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
-    """Render the multi-font profile card PNG with all details printed inside."""
+def _compose_profile_card_sync(avatar_bytes: bytes | None, user_record: dict) -> io.BytesIO:
     pill_rgb = _hex_to_rgb(user_record.get("card_color") or "#360087", (54, 0, 135))
     code_rgb = _hex_to_rgb(user_record.get("card_code_color") or "#111111", (17, 17, 17))
     accent_light = (
@@ -381,8 +381,6 @@ async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
     )
 
     canvas = _load_background(user_record.get("card_bg") or "ink")
-    avatar_bytes = await _fetch_avatar_bytes(discord_user)
-
     _draw_header(canvas, avatar_bytes, user_record, pill_rgb, accent_light)
     _draw_unique_id(canvas, user_record["unique_id"], code_rgb)
     _draw_metrics_row(canvas, user_record, pill_rgb, accent_light)
@@ -392,6 +390,14 @@ async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
     canvas.convert("RGB").save(out, format="PNG")
     out.seek(0)
     return out
+
+
+async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
+    """Render the multi-font profile card PNG with all details printed inside."""
+    avatar_bytes = await _fetch_avatar_bytes(discord_user)
+    if taskq is not None and hasattr(taskq, "run_cpu"):
+        return await taskq.run_cpu(_compose_profile_card_sync, avatar_bytes, user_record)
+    return _compose_profile_card_sync(avatar_bytes, user_record)
 
 
 class PCCColorModal(discord.ui.Modal, title="Customize Card Colors"):

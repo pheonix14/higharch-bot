@@ -1,15 +1,20 @@
 """Entry point, supervisor loop, and plug-and-play worker runner."""
 
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib
+import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 
 BASE_DIR = Path(__file__).resolve().parent
-_IGNORED_DIRS = frozenset({".git", "__pycache__", ".venv", "venv"})
+_IGNORED_DIRS = frozenset({".git", "__pycache__", ".venv", "venv", ".worktrees", ".godmode", ".pytest_cache", ".ruff_cache"})
 _WATCH_SUFFIXES = frozenset({".py", ".env"})
+_INVITE_PERMISSIONS = 275146460224
 
 
 class _FallbackLogger:
@@ -100,6 +105,76 @@ def _wait_backoff_or_change(
     return last_snap, False
 
 
+def _resolve_client_id() -> str:
+    try:
+        cred_mod = importlib.import_module("cred")
+        if hasattr(cred_mod, "get_client_id"):
+            cid = cred_mod.get_client_id()
+            if cid:
+                return cid
+    except Exception:
+        pass
+    explicit = (os.environ.get("DISCORD_CLIENT_ID") or "").strip()
+    if explicit and explicit != "your_discord_client_id_here":
+        return explicit
+    token = (os.environ.get("DISCORD_TOKEN") or "").strip()
+    if "." in token:
+        prefix = token.split(".", 1)[0]
+        try:
+            padded = prefix + "=" * (-len(prefix) % 4)
+            decoded = base64.b64decode(padded).decode("ascii").strip()
+            if decoded.isdigit():
+                return decoded
+        except Exception:
+            pass
+    return ""
+
+
+def log_invite_url(logger=None) -> str | None:
+    """Print and return the bot OAuth2 invite URL in the terminal at startup."""
+    client_id = _resolve_client_id()
+    if not client_id:
+        return None
+    url = (
+        f"https://discord.com/oauth2/authorize"
+        f"?client_id={client_id}&permissions={_INVITE_PERMISSIONS}&scope=bot%20applications.commands"
+    )
+    if logger and hasattr(logger, "working"):
+        logger.working(f"Invite Bot: {url}")
+    else:
+        print(f"[WORKING] Invite Bot: {url}", flush=True)
+    return url
+
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def do_HEAD(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+
+    def log_message(self, format: str, *args) -> None:
+        return
+
+
+def start_health_server_if_configured(logger=None) -> ThreadingHTTPServer | None:
+    """Start a lightweight HTTP healthcheck server when PORT is set (e.g. Render Web Service)."""
+    raw_port = (os.environ.get("PORT") or "").strip()
+    if not raw_port or not raw_port.isdigit():
+        return None
+    server = ThreadingHTTPServer(("0.0.0.0", int(raw_port)), _HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, name="health-http", daemon=True)
+    thread.start()
+    if logger and hasattr(logger, "info"):
+        logger.info(f"Health endpoint listening on 0.0.0.0:{server.server_address[1]}")
+    return server
+
+
 def run_worker() -> None:
     """Load and execute all plugins in a single worker process."""
     if str(BASE_DIR) not in sys.path:
@@ -107,6 +182,8 @@ def run_worker() -> None:
 
     logger = init_logger()
     logger.loading("Starting plug-and-play pipeline...")
+    log_invite_url(logger)
+    health_server = start_health_server_if_configured(logger)
 
     try:
         plugin_mod = importlib.import_module("plugin")
@@ -114,12 +191,20 @@ def run_worker() -> None:
         logger.loading("plugin.py loaded")
     except Exception as exc:
         logger.error(f"plugin.py unavailable ({exc}); nothing to run")
+        if health_server is not None:
+            health_server.shutdown()
+            health_server.server_close()
         return
 
-    manager.run_all(core_modules=[("hengine", BASE_DIR / "hengine.py")])
-    logger.done("All available modules processed")
-    if hasattr(manager, "wait_for_services"):
-        manager.wait_for_services()
+    try:
+        manager.run_all(core_modules=[("hengine", BASE_DIR / "hengine.py")])
+        logger.done("All available modules processed")
+        if hasattr(manager, "wait_for_services"):
+            manager.wait_for_services()
+    finally:
+        if health_server is not None:
+            health_server.shutdown()
+            health_server.server_close()
 
 
 def run_supervisor(
@@ -142,6 +227,7 @@ def run_supervisor(
         return subprocess.Popen([sys.executable, str(target_script), "--worker"])
 
     logger.loading("Supervisor started (auto-reload & crash recovery enabled)")
+    log_invite_url(logger)
     proc = _spawn()
     started_at = time.monotonic()
 

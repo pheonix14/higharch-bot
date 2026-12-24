@@ -37,7 +37,12 @@ def _get_user_or_error(
     return user, None
 
 
-def build_profile_text(target_id: str | int, bot_mention: str = "@bot", is_self: bool = True) -> str:
+def build_profile_text(
+    target_id: str | int,
+    bot_mention: str = "@bot",
+    is_self: bool = True,
+    guild_id: str | int | None = None,
+) -> str:
     user, err = _get_user_or_error(target_id, bot_mention=bot_mention, is_self=is_self)
     if err:
         return err
@@ -51,6 +56,10 @@ def build_profile_text(target_id: str | int, bot_mention: str = "@bot", is_self:
     else:
         lines.append(f"- **Name:** {user['name']}")
     lines.append(f"- **Unique ID:** `{user['unique_id']}`")
+    if guild_id is not None and db is not None and hasattr(db, "get_build_club_link"):
+        bc = db.get_build_club_link(str(guild_id), str(target_id))
+        if bc is not None:
+            lines.append(f"- **Build Club ID:** `{bc['build_club_id']}`")
     if _is_set(user.get("college")):
         lines.append(f"- **College:** {user['college']}")
     if _is_set(user.get("course")):
@@ -94,6 +103,7 @@ def build_profile_card_embed(
     discord_user,
     bot_mention: str = "@bot",
     is_self: bool = True,
+    guild_id: str | int | None = None,
 ) -> tuple[str | None, discord.Embed | None]:
     user, err = _get_user_or_error(discord_user.id, bot_mention=bot_mention, is_self=is_self)
     if err:
@@ -105,6 +115,10 @@ def build_profile_card_embed(
     if getattr(discord_user, "display_avatar", None):
         embed.set_thumbnail(url=discord_user.display_avatar.url)
     embed.add_field(name="Unique ID", value=f"`{user['unique_id']}`", inline=True)
+    if guild_id is not None and db is not None and hasattr(db, "get_build_club_link"):
+        bc = db.get_build_club_link(str(guild_id), str(discord_user.id))
+        if bc is not None:
+            embed.add_field(name="Build Club ID", value=f"`{bc['build_club_id']}`", inline=True)
     embed.add_field(name="Rank", value=f"#{rank} / {total}", inline=True)
     embed.add_field(name="XP", value=str(user["xp"]), inline=True)
     if _is_set(nick):
@@ -128,6 +142,7 @@ async def build_profile_card_payload(
     discord_user,
     bot_mention: str = "@bot",
     is_self: bool = True,
+    guild_id: str | int | None = None,
 ) -> tuple[str | None, discord.Embed | None, discord.File | None]:
     user, err = _get_user_or_error(discord_user.id, bot_mention=bot_mention, is_self=is_self)
     if err:
@@ -137,7 +152,7 @@ async def build_profile_card_payload(
         buf = await card.render_profile_card(discord_user, user)
         return None, None, discord.File(buf, filename="profile_card.png")
 
-    _, embed = build_profile_card_embed(discord_user, bot_mention=bot_mention, is_self=is_self)
+    _, embed = build_profile_card_embed(discord_user, bot_mention=bot_mention, is_self=is_self, guild_id=guild_id)
     return None, embed, None
 
 
@@ -234,7 +249,14 @@ def build_projects_embed(
 
 
 async def handle_profile(message, bot_mention: str = "@bot") -> None:
-    await message.reply(build_profile_text(message.author.id, bot_mention=bot_mention))
+    guild = getattr(message, "guild", None)
+    await message.reply(
+        build_profile_text(
+            message.author.id,
+            bot_mention=bot_mention,
+            guild_id=guild.id if guild is not None else None,
+        )
+    )
 
 
 async def handle_status(message, bot_mention: str = "@bot") -> None:
@@ -246,7 +268,12 @@ async def handle_progress(message, bot_mention: str = "@bot") -> None:
 
 
 async def handle_profile_card(message, bot_mention: str = "@bot") -> None:
-    err, embed, file = await build_profile_card_payload(message.author, bot_mention=bot_mention)
+    guild = getattr(message, "guild", None)
+    err, embed, file = await build_profile_card_payload(
+        message.author,
+        bot_mention=bot_mention,
+        guild_id=guild.id if guild is not None else None,
+    )
     if err:
         await message.reply(err)
         return
