@@ -42,7 +42,7 @@ def _display_name(user_record: dict) -> str:
     return nick if nick else user_record["name"]
 
 
-def _format_ranked_lines(guild, ranked_rows: list[dict], limit: int = 15) -> list[str]:
+def _format_ranked_lines(guild, ranked_rows: list[dict], limit: int = 15, max_chars: int = 1024) -> list[str]:
     links_by_uid: dict[str, str] = {}
     if db is not None and guild is not None and hasattr(db, "list_build_club_links"):
         links_by_uid = {
@@ -50,14 +50,18 @@ def _format_ranked_lines(guild, ranked_rows: list[dict], limit: int = 15) -> lis
             for lk in db.list_build_club_links(str(guild.id))
         }
 
-    lines = []
+    lines: list[str] = []
+    used = 0
     for idx, row in enumerate(ranked_rows[:limit], start=1):
-        name = _display_name(row)
+        name = _display_name(row)[:32]
         bc_id = links_by_uid.get(row["discord_id"])
-        bc_part = f" | Club: `{bc_id}`" if bc_id else ""
-        lines.append(
-            f"**#{idx}** {name} (`{row['unique_id']}`{bc_part}) - {row['xp']} XP | {row['posts_count']} posts"
-        )
+        bc_part = f" | Club: `{bc_id[:24]}`" if bc_id else ""
+        line = f"**#{idx}** {name} (`{row['unique_id']}`{bc_part}) - {row['xp']} XP | {row['posts_count']} posts"
+        needed = len(line) + (1 if lines else 0)
+        if used + needed > max_chars:
+            break
+        lines.append(line)
+        used += needed
     return lines
 
 

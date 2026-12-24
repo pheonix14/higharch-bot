@@ -496,66 +496,78 @@ async def handle_raw_reaction_add(client, payload, logger=None) -> bool:
     if not post or post.get("verified"):
         return False
 
-    guild = client.get_guild(payload.guild_id) if hasattr(client, "get_guild") else None
-    guild_cfg = db.get_guild_settings(str(payload.guild_id))
-    if not guild_cfg.get("verify_role_id") and guild is not None and roles_mgr is not None:
-        await roles_mgr.ensure_monarch_role(guild, logger=logger)
+    async def _process_reaction() -> bool:
+        fresh_post = db.get_post_by_message_id(str(payload.message_id))
+        if not fresh_post or fresh_post.get("verified"):
+            return False
+
+        guild = client.get_guild(payload.guild_id) if hasattr(client, "get_guild") else None
         guild_cfg = db.get_guild_settings(str(payload.guild_id))
+        if not guild_cfg.get("verify_role_id") and guild is not None and roles_mgr is not None:
+            await roles_mgr.ensure_monarch_role(guild, logger=logger)
+            guild_cfg = db.get_guild_settings(str(payload.guild_id))
 
-    verified_emoji = guild_cfg.get("verified_emoji") or DEFAULT_VERIFIED_EMOJI
-    emoji_str = str(payload.emoji)
-    emoji_name = getattr(payload.emoji, "name", "")
-    if emoji_str not in TRIGGER_TICKS and emoji_str != verified_emoji and emoji_name != verified_emoji:
-        return False
+        verified_emoji = guild_cfg.get("verified_emoji") or DEFAULT_VERIFIED_EMOJI
+        emoji_str = str(payload.emoji)
+        emoji_name = getattr(payload.emoji, "name", "")
+        if emoji_str not in TRIGGER_TICKS and emoji_str != verified_emoji and emoji_name != verified_emoji:
+            return False
 
-    try:
-        member = await _resolve_verifier_member(client, payload)
-    except discord.HTTPException:
-        return False
-
-    if not is_authorized_verifier(member, guild_cfg):
-        return False
-    if not db.verify_post(post["id"], str(payload.user_id)):
-        return False
-
-    try:
-        channel = client.get_channel(payload.channel_id) or await client.fetch_channel(payload.channel_id)
-        target_msg = await channel.fetch_message(payload.message_id)
-    except discord.HTTPException:
-        return False
-
-    await _safe_react(target_msg, verified_emoji)
-    post_author = db.get_user(str(post["discord_id"]))
-    is_muted = bool(post_author and post_author.get("updates_muted"))
-    if not is_muted:
-        await target_msg.reply(
-            f"Verified by <@{payload.user_id}> (Unique ID: `{post['unique_id']}`)",
-            allowed_mentions=discord.AllowedMentions(users=True),
-        )
-
-    if roles_mgr is not None:
         try:
-            resolved_guild, author_member = await _resolve_guild_member(
-                client, payload.guild_id, int(post["discord_id"])
-            )
-            if resolved_guild is not None and author_member is not None:
-                sync_result = await roles_mgr.sync_member_rank(
-                    resolved_guild, author_member, user_record=post_author, logger=logger
-                )
-                await _send_rank_climb_notifications(
-                    sync_result,
-                    post_author,
-                    author_member,
-                    resolved_guild,
-                    target_msg.reply,
-                    logger=logger,
-                )
+            member = await _resolve_verifier_member(client, payload)
         except discord.HTTPException:
-            pass
+            return False
 
-    if logger:
-        logger.working(f"tracker: post {post['id']} ({post['unique_id']}) verified by {payload.user_id}")
-    return True
+        if not is_authorized_verifier(member, guild_cfg):
+            return False
+        if not db.verify_post(fresh_post["id"], str(payload.user_id)):
+            return False
+
+        try:
+            channel = client.get_channel(payload.channel_id) or await client.fetch_channel(payload.channel_id)
+            target_msg = await channel.fetch_message(payload.message_id)
+        except discord.HTTPException:
+            return False
+
+        await _safe_react(target_msg, verified_emoji)
+        post_author = db.get_user(str(fresh_post["discord_id"]))
+        is_muted = bool(post_author and post_author.get("updates_muted"))
+        if not is_muted:
+            try:
+                await target_msg.reply(
+                    f"Verified by <@{payload.user_id}> (Unique ID: `{fresh_post['unique_id']}`)",
+                    allowed_mentions=discord.AllowedMentions(users=True),
+                )
+            except discord.HTTPException:
+                pass
+
+        if roles_mgr is not None:
+            try:
+                resolved_guild, author_member = await _resolve_guild_member(
+                    client, payload.guild_id, int(fresh_post["discord_id"])
+                )
+                if resolved_guild is not None and author_member is not None:
+                    sync_result = await roles_mgr.sync_member_rank(
+                        resolved_guild, author_member, user_record=post_author, logger=logger
+                    )
+                    await _send_rank_climb_notifications(
+                        sync_result,
+                        post_author,
+                        author_member,
+                        resolved_guild,
+                        target_msg.reply,
+                        logger=logger,
+                    )
+            except discord.HTTPException:
+                pass
+
+        if logger:
+            logger.working(f"tracker: post {fresh_post['id']} ({fresh_post['unique_id']}) verified by {payload.user_id}")
+        return True
+
+    if taskq is not None and hasattr(taskq, "enqueue_keyed"):
+        return await taskq.enqueue_keyed(f"guild:{payload.guild_id}", _process_reaction)
+    return await _process_reaction()
 
 
 def run(logger=None) -> None:

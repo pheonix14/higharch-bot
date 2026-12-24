@@ -463,7 +463,7 @@ def _cmd_wom_channel(message, arg: str, logger=None) -> str:
     return f"Wall of Monarch (`wom`) channel set to <#{target_ch_id}>."
 
 
-async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None) -> None:
+async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None, bot_id: int | None = None) -> None:
     guild = getattr(message, "guild", None)
     if guild is None:
         await message.reply("Server configuration commands must be run inside a server.")
@@ -512,6 +512,7 @@ async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None)
             sub,
             tokens[1:],
             mentions=getattr(message, "mentions", ()),
+            bot_id=bot_id,
         )
         await message.reply(embed=embed)
         return
@@ -633,7 +634,8 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
             return
 
     if _is_admin_command(cmd):
-        await _handle_admin_mention(message, normalized, cmd, logger=logger)
+        bot_id = getattr(getattr(bot, "user", None), "id", None)
+        await _handle_admin_mention(message, normalized, cmd, logger=logger, bot_id=bot_id)
         return
 
     if cmd == "register":

@@ -228,7 +228,7 @@ async def sync_member_rank(guild, member, user_record: dict | None = None, logge
 
     newly_awarded: list[dict] = []
     for tier in qualifying:
-        if db.record_awarded_rank(gid, uid, tier["rank_key"], project_count):
+        if tier["rank_key"] in role_map and db.record_awarded_rank(gid, uid, tier["rank_key"], project_count):
             newly_awarded.append(tier)
 
     assigned_role = role_map.get(current_tier["rank_key"]) if current_tier else None
