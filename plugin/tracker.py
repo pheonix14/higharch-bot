@@ -8,6 +8,7 @@ from _utils import optional_import
 
 db = optional_import("db")
 msg_mgr = optional_import("msg")
+roles_mgr = optional_import("roles")
 
 UID_PATTERN = re.compile(r"\bHA-[A-Z0-9]{4,}\b", re.IGNORECASE)
 _LABEL_PATTERN = re.compile(
@@ -76,9 +77,9 @@ def parse_submission(text: str) -> tuple[str | None, str | None, str | None]:
 
 
 def resolve_verifier_mention(guild) -> str:
-    """Resolve the configured verifier role mention or default Admin role mention."""
+    """Resolve the configured Monarch/verifier role mention."""
     if guild is None or db is None:
-        return "@Admin"
+        return "@Monarch"
 
     cfg = db.get_guild_settings(str(guild.id))
     role_id = cfg.get("verify_role_id") or ""
@@ -86,29 +87,22 @@ def resolve_verifier_mention(guild) -> str:
         role = guild.get_role(int(role_id)) if hasattr(guild, "get_role") else None
         return role.mention if role is not None else f"<@&{role_id}>"
 
-    roles = getattr(guild, "roles", []) or []
-    for r in roles:
-        if getattr(r, "name", "").lower() == "admin":
+    guild_roles = getattr(guild, "roles", []) or []
+    for r in guild_roles:
+        if getattr(r, "name", "").strip().lower() == "monarch":
             return r.mention
-    for r in roles:
-        perms = getattr(r, "permissions", None)
-        if perms and getattr(perms, "administrator", False) and not getattr(r, "managed", False):
-            return r.mention
-    return "@Admin"
+    return "@Monarch"
 
 
 def is_authorized_verifier(member, guild_cfg: dict) -> bool:
-    """Return True if member is an Administrator or holds the verifier role."""
+    """Return True ONLY if member holds the configured verifier / Monarch role."""
     if member is None or getattr(member, "bot", False):
         return False
-    perms = getattr(member, "guild_permissions", None)
-    if perms and getattr(perms, "administrator", False):
-        return True
     role_id = guild_cfg.get("verify_role_id") or ""
-    roles = getattr(member, "roles", []) or []
+    member_roles = getattr(member, "roles", []) or []
     if role_id:
-        return any(str(getattr(r, "id", "")) == role_id for r in roles)
-    return any(getattr(r, "name", "").lower() == "admin" for r in roles)
+        return any(str(getattr(r, "id", "")) == str(role_id) for r in member_roles)
+    return any(getattr(r, "name", "").strip().lower() == "monarch" for r in member_roles)
 
 
 async def _safe_react(message, emoji: str) -> None:
@@ -120,9 +114,11 @@ async def _safe_react(message, emoji: str) -> None:
         pass
 
 
-async def _notify_verifiers(channel, guild, author, unique_id: str, reply_target=None):
+async def _notify_verifiers(channel, guild, author, unique_id: str, reply_target=None, logger=None):
     if guild is None:
         return None
+    if roles_mgr is not None and hasattr(roles_mgr, "ensure_monarch_role"):
+        await roles_mgr.ensure_monarch_role(guild, logger=logger)
     role_tag = resolve_verifier_mention(guild)
     notice = f"{role_tag} User {author.mention} has posted (`{unique_id}`). Please check and react to verify."
     allowed = discord.AllowedMentions(roles=True, users=True)
@@ -242,7 +238,13 @@ async def process_submission(
             author,
             user["unique_id"],
             reply_target=source_message,
+            logger=logger,
         )
+
+    if guild is not None and roles_mgr is not None:
+        cfg = db.get_guild_settings(str(guild.id))
+        if cfg.get("rank_count_mode", "verified") == "all":
+            await roles_mgr.sync_member_rank(guild, author, user_record=user, logger=logger)
 
     return True, post_id
 
@@ -333,16 +335,28 @@ async def track_slash_post(
     return True
 
 
+async def _resolve_guild_member(client, guild_id: int, user_id: int):
+    guild = client.get_guild(guild_id)
+    if guild is None and hasattr(client, "fetch_guild"):
+        guild = await client.fetch_guild(guild_id)
+    if guild is None:
+        return None, None
+    member = guild.get_member(user_id) if hasattr(guild, "get_member") else None
+    if member is None and hasattr(guild, "fetch_member"):
+        member = await guild.fetch_member(user_id)
+    return guild, member
+
+
 async def _resolve_verifier_member(client, payload):
     member = getattr(payload, "member", None)
     if member is not None:
         return member
-    guild = client.get_guild(payload.guild_id) or await client.fetch_guild(payload.guild_id)
-    return guild.get_member(payload.user_id) or await guild.fetch_member(payload.user_id)
+    _, member = await _resolve_guild_member(client, payload.guild_id, payload.user_id)
+    return member
 
 
 async def handle_raw_reaction_add(client, payload, logger=None) -> bool:
-    """Handle admin/verifier tick reactions on tracked posts."""
+    """Handle Monarch tick reactions on tracked posts and trigger rank sync."""
     if db is None or client.user is None:
         return False
     if payload.user_id == client.user.id or payload.guild_id is None:
@@ -352,7 +366,12 @@ async def handle_raw_reaction_add(client, payload, logger=None) -> bool:
     if not post or post.get("verified"):
         return False
 
+    guild = client.get_guild(payload.guild_id) if hasattr(client, "get_guild") else None
     guild_cfg = db.get_guild_settings(str(payload.guild_id))
+    if not guild_cfg.get("verify_role_id") and guild is not None and roles_mgr is not None:
+        await roles_mgr.ensure_monarch_role(guild, logger=logger)
+        guild_cfg = db.get_guild_settings(str(payload.guild_id))
+
     verified_emoji = guild_cfg.get("verified_emoji") or DEFAULT_VERIFIED_EMOJI
     emoji_str = str(payload.emoji)
     emoji_name = getattr(payload.emoji, "name", "")
@@ -376,10 +395,26 @@ async def handle_raw_reaction_add(client, payload, logger=None) -> bool:
         return False
 
     await _safe_react(target_msg, verified_emoji)
-    await target_msg.reply(
-        f"Verified by <@{payload.user_id}> (Unique ID: `{post['unique_id']}`)",
-        allowed_mentions=discord.AllowedMentions(users=True),
-    )
+    post_author = db.get_user(str(post["discord_id"]))
+    is_muted = bool(post_author and post_author.get("updates_muted"))
+    if not is_muted:
+        await target_msg.reply(
+            f"Verified by <@{payload.user_id}> (Unique ID: `{post['unique_id']}`)",
+            allowed_mentions=discord.AllowedMentions(users=True),
+        )
+
+    if roles_mgr is not None:
+        try:
+            resolved_guild, author_member = await _resolve_guild_member(
+                client, payload.guild_id, int(post["discord_id"])
+            )
+            if resolved_guild is not None and author_member is not None:
+                await roles_mgr.sync_member_rank(
+                    resolved_guild, author_member, user_record=post_author, logger=logger
+                )
+        except discord.HTTPException:
+            pass
+
     if logger:
         logger.working(f"tracker: post {post['id']} ({post['unique_id']}) verified by {payload.user_id}")
     return True
