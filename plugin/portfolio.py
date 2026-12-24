@@ -56,10 +56,18 @@ def _resolve_rank_label(user_record: dict, posts: list[dict], guild_id: str | in
     return "Builder"
 
 
+def _resolve_build_club_id(user_record: dict, guild_id: str | int | None) -> str | None:
+    if db is None or guild_id is None or not hasattr(db, "get_build_club_link"):
+        return None
+    link = db.get_build_club_link(str(guild_id), str(user_record["discord_id"]))
+    return link["build_club_id"] if link else None
+
+
 def build_portfolio_markdown(
     user_record: dict,
     posts: list[dict],
     rank_label: str = "Builder",
+    build_club_id: str | None = None,
 ) -> str:
     """Render a Markdown document listing a user's profile and all built projects."""
     display_name = _resolve_display_name(user_record)
@@ -72,6 +80,8 @@ def build_portfolio_markdown(
         f"- **Total Projects:** {len(posts)} ({verified_count} Monarch-Verified)",
         f"- **XP:** {user_record.get('xp', 0)}",
     ]
+    if build_club_id:
+        lines.append(f"- **Build Club ID:** `{build_club_id}`")
     if _is_set(user_record.get("college")):
         lines.append(f"- **College:** {user_record['college']}")
     if _is_set(user_record.get("course")):
@@ -99,6 +109,7 @@ def build_portfolio_text(
     user_record: dict,
     posts: list[dict],
     rank_label: str = "Builder",
+    build_club_id: str | None = None,
 ) -> str:
     """Render a plain-text document listing a user's profile and all built projects."""
     display_name = _resolve_display_name(user_record)
@@ -109,6 +120,8 @@ def build_portfolio_text(
         f"Rank: {rank_label}",
         f"Projects: {len(posts)} total ({verified_count} Monarch-Verified) | XP: {user_record.get('xp', 0)}",
     ]
+    if build_club_id:
+        lines.append(f"Build Club ID: {build_club_id}")
     if _is_set(user_record.get("college")):
         lines.append(f"College: {user_record['college']}")
     if _is_set(user_record.get("course")):
@@ -134,6 +147,7 @@ def build_portfolio_pdf(
     user_record: dict,
     posts: list[dict],
     rank_label: str = "Builder",
+    build_club_id: str | None = None,
 ) -> io.BytesIO:
     """Render a formatted PDF document listing all projects built by the user."""
     if FPDF is None:
@@ -167,6 +181,8 @@ def build_portfolio_pdf(
     )
 
     meta_parts = []
+    if build_club_id:
+        meta_parts.append(f"Build Club ID: {_pdf_safe(build_club_id)}")
     if _is_set(user_record.get("college")):
         meta_parts.append(f"College: {_pdf_safe(str(user_record['college']))}")
     if _is_set(user_record.get("course")):
@@ -242,18 +258,23 @@ def build_portfolio_payload(
         return "Unsupported portfolio format. Use `pdf`, `md`, or `txt`.", None, None, None
 
     rank_label = _resolve_rank_label(user, posts, guild_id)
+    build_club_id = _resolve_build_club_id(user, guild_id)
     uid = user["unique_id"]
     display_name = _resolve_display_name(user)
     verified_count = sum(1 for p in posts if p.get("verified"))
 
     if chosen_fmt == "pdf" and FPDF is not None:
-        buf = build_portfolio_pdf(user, posts, rank_label=rank_label)
+        buf = build_portfolio_pdf(user, posts, rank_label=rank_label, build_club_id=build_club_id)
         filename = f"portfolio_{uid}.pdf"
     elif chosen_fmt == "txt":
-        buf = io.BytesIO(build_portfolio_text(user, posts, rank_label=rank_label).encode("utf-8"))
+        buf = io.BytesIO(
+            build_portfolio_text(user, posts, rank_label=rank_label, build_club_id=build_club_id).encode("utf-8")
+        )
         filename = f"portfolio_{uid}.txt"
     else:
-        buf = io.BytesIO(build_portfolio_markdown(user, posts, rank_label=rank_label).encode("utf-8"))
+        buf = io.BytesIO(
+            build_portfolio_markdown(user, posts, rank_label=rank_label, build_club_id=build_club_id).encode("utf-8")
+        )
         filename = f"portfolio_{uid}.md"
 
     buf.seek(0)

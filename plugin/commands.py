@@ -8,6 +8,7 @@ import discord
 from _utils import bot_mention as _bot_mention
 from _utils import is_guild_admin, optional_import
 
+buildclub = optional_import("buildclub")
 card = optional_import("card")
 cred = optional_import("cred")
 db = optional_import("db")
@@ -47,6 +48,8 @@ _ADMIN_CMD_NAMES = frozenset({
     "set_rank_role",
     "setprefix",
     "set_prefix",
+    "wom",
+    "buildclub",
     "roles enable",
     "roles disable",
     "roles on",
@@ -67,6 +70,8 @@ _ADMIN_CMD_PREFIXES = (
     "set_rank_role ",
     "setprefix ",
     "set_prefix ",
+    "wom ",
+    "buildclub ",
     "roles mode ",
     "roles stack ",
 )
@@ -127,6 +132,7 @@ def build_server_settings_text(guild) -> str:
     role = f"<@&{cfg['verify_role_id']}>" if cfg.get("verify_role_id") else "`Monarch` (auto-created on first use)"
     emoji = cfg.get("verified_emoji") or "Default check tick"
     prefix = cfg.get("prefix") or "!"
+    wom_ch = f"<#{cfg['wom_channel_id']}>" if cfg.get("wom_channel_id") else "Not set (`wom <#channel>`)"
     rank_state = "Enabled" if cfg.get("rank_roles_enabled", 1) else "Disabled"
     count_mode = cfg.get("rank_count_mode", "verified")
     stack_mode = "Stack" if cfg.get("rank_stack_roles", 0) else "Replace"
@@ -134,6 +140,7 @@ def build_server_settings_text(guild) -> str:
         f"**Server Settings - {guild.name}**\n"
         f"- **Command Prefix:** `{prefix}`\n"
         f"- **Command Channel:** {ch}\n"
+        f"- **Wall of Monarch Channel:** {wom_ch}\n"
         f"- **Monarch / Verifier Role:** {role}\n"
         f"- **Verified Reaction:** {emoji}\n"
         f"- **Rank Roles:** {rank_state} (`mode: {count_mode}`, `roles: {stack_mode}`)"
@@ -168,6 +175,7 @@ def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed
             f"- `/posts` | `{prefix}posts` - View your recent tracked posts\n"
             f"- `/projects` | `{prefix}projects` - List tracked projects\n"
             f"- `/portfolio` | `{prefix}portfolio` - Download a document of all projects & descriptions\n"
+            f"- `/buildclubid` | `{prefix}buildclubid <id>` - Link your Build Club ID\n"
             f"- `/roles` | `{prefix}roles` - View Monarch & rank roles (10 / 20 / 30 projects)\n"
             f"- `/rank` | `/leaderboard` - Leaderboard rank & top builders",
         ),
@@ -186,6 +194,8 @@ def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed
             f"- `/role_options` | `{prefix}roleoptions <enable|disable|mode|stack|sync>` - Configure rank role options\n"
             f"- `/set_rank_role` | `{prefix}setrankrole <tier> [@role] [#HEX] [threshold]` - Customize rank tiers\n"
             f"- `/set_prefix` | `{prefix}setprefix <prefix>` - Change command prefix\n"
+            f"- `/wom` | `{prefix}wom <#channel|id>` - Set Wall of Monarch ranking channel\n"
+            f"- `/buildclub` | `{prefix}buildclub <links|link|unlink>` - Manage Build Club ID links\n"
             f"- `/set_channel` | `/clear_channel` | `/set_role` | `/set_verified_emoji` | `/server_settings`",
         ),
     ]
@@ -418,6 +428,36 @@ def _cmd_set_prefix(guild, arg: str) -> str:
     return f"Command prefix updated to `{cleaned}`."
 
 
+def _cmd_wom_channel(message, arg: str, logger=None) -> str:
+    guild = message.guild
+    cleaned = arg.strip()
+    low = cleaned.lower()
+    if low in ("clear", "reset", "none", "off"):
+        db.set_guild_wom_channel(str(guild.id), "")
+        return "Wall of Monarch (`wom`) channel cleared."
+    if low in ("status", "show"):
+        cur = db.get_guild_settings(str(guild.id)).get("wom_channel_id") or ""
+        return f"Wall of Monarch channel: <#{cur}>." if cur else "Wall of Monarch channel is not set."
+
+    match = CHANNEL_MENTION_RE.search(cleaned)
+    if match:
+        target_ch_id = match.group(1)
+    elif cleaned.isdigit():
+        target_ch_id = cleaned
+    elif not cleaned:
+        target_ch_id = str(message.channel.id)
+    else:
+        return "Provide a channel mention (`#channel`), numeric channel ID, or `clear`."
+
+    if hasattr(guild, "get_channel") and guild.get_channel(int(target_ch_id)) is None:
+        return f"Channel `{target_ch_id}` was not found in this server."
+
+    db.set_guild_wom_channel(str(guild.id), target_ch_id)
+    if logger:
+        logger.working(f"commands: guild {guild.id} set WOM channel to {target_ch_id}")
+    return f"Wall of Monarch (`wom`) channel set to <#{target_ch_id}>."
+
+
 async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None) -> None:
     guild = getattr(message, "guild", None)
     if guild is None:
@@ -454,6 +494,22 @@ async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None)
     elif cmd in ("setprefix", "set_prefix") or cmd.startswith(("setprefix ", "set_prefix ")):
         prefix_len = len("set_prefix") if cmd.startswith("set_prefix") else len("setprefix")
         reply = _cmd_set_prefix(guild, normalized[prefix_len:].strip())
+    elif cmd == "wom" or cmd.startswith("wom "):
+        reply = _cmd_wom_channel(message, normalized[len("wom"):].strip(), logger=logger)
+    elif cmd == "buildclub" or cmd.startswith("buildclub "):
+        if buildclub is None:
+            await message.reply("`buildclub` plugin is currently disabled.")
+            return
+        tokens = normalized[len("buildclub"):].strip().split()
+        sub = tokens[0] if tokens else "links"
+        embed = buildclub.handle_buildclub_admin(
+            guild,
+            sub,
+            tokens[1:],
+            mentions=getattr(message, "mentions", ()),
+        )
+        await message.reply(embed=embed)
+        return
     else:
         reply = build_server_settings_text(guild)
     await message.reply(reply)
@@ -492,6 +548,10 @@ def _is_recognized_command(cmd: str) -> bool:
             "help",
             "roles",
             "portfolio",
+            "buildclubid",
+            "bcid",
+            "setbuildclubid",
+            "buildclubidset",
         )
         or cmd in (
             "profile card",
@@ -512,6 +572,10 @@ def _is_recognized_command(cmd: str) -> bool:
             "pcc ",
             "projects ",
             "portfolio ",
+            "buildclubid ",
+            "bcid ",
+            "setbuildclubid ",
+            "buildclubidset ",
         ))
     )
 
@@ -580,6 +644,23 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
             return
         target_member, fmt = _parse_portfolio_args(bot, message, normalized[len("portfolio"):].strip())
         await portfolio.handle_portfolio(message, target_member=target_member, fmt=fmt, bot_mention=tag)
+        return
+
+    if cmd in ("buildclubid", "bcid", "setbuildclubid", "buildclubidset") or cmd.startswith(
+        ("buildclubid ", "bcid ", "setbuildclubid ", "buildclubidset ")
+    ):
+        if buildclub is None:
+            await message.reply("`buildclub` plugin is currently disabled.")
+            return
+        first_tok = normalized.split(None, 1)
+        rest = first_tok[1].strip() if len(first_tok) > 1 else ""
+        parts = rest.split(None, 1)
+        raw_id = parts[0] if parts else None
+        club_name = parts[1] if len(parts) > 1 else None
+        guild = getattr(message, "guild", None)
+        cur_prefix = db.get_guild_settings(str(guild.id)).get("prefix", "!") if guild is not None and db is not None else "!"
+        embed = buildclub.handle_buildclubid(guild, message.author, prefix=cur_prefix, raw_id=raw_id, club_name=club_name)
+        await message.reply(embed=embed)
         return
 
     if cmd == "roles":

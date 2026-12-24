@@ -6,6 +6,7 @@ from discord import app_commands
 from _utils import bot_mention as _bot_tag
 from _utils import optional_import
 
+buildclub = optional_import("buildclub")
 card = optional_import("card")
 cmd_mgr = optional_import("commands")
 db = optional_import("db")
@@ -14,6 +15,7 @@ portfolio = optional_import("portfolio")
 profile = optional_import("profile")
 register = optional_import("register")
 roles_mgr = optional_import("roles")
+taskq = optional_import("taskq")
 tracker = optional_import("tracker")
 
 _ADMIN_SLASH_CMDS = frozenset({
@@ -26,6 +28,8 @@ _ADMIN_SLASH_CMDS = frozenset({
     "role_options",
     "set_rank_role",
     "set_prefix",
+    "wom",
+    "buildclub",
 })
 
 
@@ -77,6 +81,7 @@ def _register_profile_commands(tree: app_commands.CommandTree, client: discord.C
             target.id,
             bot_mention=_bot_tag(client),
             is_self=(target.id == interaction.user.id),
+            guild_id=interaction.guild_id,
         )
         await interaction.response.send_message(text)
 
@@ -116,6 +121,7 @@ def _register_profile_commands(tree: app_commands.CommandTree, client: discord.C
             target,
             bot_mention=_bot_tag(client),
             is_self=(target.id == interaction.user.id),
+            guild_id=interaction.guild_id,
         )
         if err:
             await interaction.followup.send(err, ephemeral=True)
@@ -253,17 +259,56 @@ def _register_tracking_commands(tree: app_commands.CommandTree, client: discord.
         await interaction.response.defer()
         target = member or interaction.user
         chosen_fmt = format.value if format is not None else "pdf"
-        err, summary, buf, filename = portfolio.build_portfolio_payload(
-            target.id,
-            guild_id=interaction.guild_id,
-            fmt=chosen_fmt,
-            bot_mention=_bot_tag(client),
-            is_self=(target.id == interaction.user.id),
-        )
+        if taskq is not None and hasattr(taskq, "run_cpu"):
+            err, summary, buf, filename = await taskq.run_cpu(
+                portfolio.build_portfolio_payload,
+                target.id,
+                guild_id=interaction.guild_id,
+                fmt=chosen_fmt,
+                bot_mention=_bot_tag(client),
+                is_self=(target.id == interaction.user.id),
+            )
+        else:
+            err, summary, buf, filename = portfolio.build_portfolio_payload(
+                target.id,
+                guild_id=interaction.guild_id,
+                fmt=chosen_fmt,
+                bot_mention=_bot_tag(client),
+                is_self=(target.id == interaction.user.id),
+            )
         if err:
             await interaction.followup.send(err, ephemeral=True)
             return
         await interaction.followup.send(summary, file=discord.File(buf, filename=filename))
+
+    @tree.command(name="buildclubid", description="Link or view your Build Club ID (e.g. BCL-AOT-0154)")
+    @app_commands.describe(
+        build_club_id="Your Build Club ID (omit to view current link)",
+        club_name="Optional Build Club display name",
+        clear="Set True to unlink your Build Club ID",
+    )
+    async def slash_buildclubid(
+        interaction: discord.Interaction,
+        build_club_id: str | None = None,
+        club_name: str | None = None,
+        clear: bool = False,
+    ):
+        if not await _require_plugin(interaction, buildclub, "buildclub"):
+            return
+        prefix = (
+            db.get_guild_settings(str(interaction.guild_id)).get("prefix", "!")
+            if interaction.guild_id is not None and db is not None
+            else "!"
+        )
+        embed = buildclub.handle_buildclubid(
+            interaction.guild,
+            interaction.user,
+            prefix=prefix,
+            raw_id=build_club_id,
+            club_name=club_name,
+            clear=clear,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @tree.command(name="roles", description="View Monarch verifier role, rank tiers, and your progress")
     async def slash_roles(interaction: discord.Interaction):
@@ -501,6 +546,66 @@ def _register_admin_commands(tree: app_commands.CommandTree) -> None:
         if not await _require_plugin(interaction, cmd_mgr, "commands"):
             return
         await interaction.response.send_message(cmd_mgr._cmd_set_prefix(interaction.guild, prefix), ephemeral=True)
+
+    @tree.command(name="wom", description="Set the Wall of Monarch ranking & newcomer channel")
+    @app_commands.describe(
+        channel="Channel for Wall of Monarch ranking & join updates (defaults to current)",
+        clear="Set True to clear the Wall of Monarch channel",
+    )
+    async def slash_wom(
+        interaction: discord.Interaction,
+        channel: discord.TextChannel | None = None,
+        clear: bool = False,
+    ):
+        if not await _require_admin_guild(interaction):
+            return
+        if clear:
+            db.set_guild_wom_channel(str(interaction.guild.id), "")
+            await interaction.response.send_message("Wall of Monarch (`wom`) channel cleared.", ephemeral=True)
+            return
+        target = channel.id if channel is not None else interaction.channel_id
+        db.set_guild_wom_channel(str(interaction.guild.id), str(target))
+        await interaction.response.send_message(
+            f"Wall of Monarch (`wom`) channel set to <#{target}>.",
+            ephemeral=True,
+        )
+
+    @tree.command(name="buildclub", description="Admin: view, link, or unlink Build Club IDs")
+    @app_commands.describe(
+        action="Action to perform",
+        member="Member to link or unlink",
+        build_club_id="Build Club ID to assign or unlink",
+        club_name="Optional club name",
+    )
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="List Links", value="links"),
+            app_commands.Choice(name="Link Member", value="link"),
+            app_commands.Choice(name="Unlink", value="unlink"),
+        ]
+    )
+    async def slash_buildclub_admin(
+        interaction: discord.Interaction,
+        action: app_commands.Choice[str],
+        member: discord.Member | None = None,
+        build_club_id: str | None = None,
+        club_name: str | None = None,
+    ):
+        if not await _require_admin_guild(interaction):
+            return
+        if not await _require_plugin(interaction, buildclub, "buildclub"):
+            return
+        args: list[str] = []
+        mentions = []
+        if member is not None:
+            args.append(member.mention)
+            mentions.append(member)
+        if build_club_id:
+            args.append(build_club_id)
+        if club_name:
+            args.append(club_name)
+        embed = buildclub.handle_buildclub_admin(interaction.guild, action.value, args, mentions=mentions)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @tree.command(name="set_verified_emoji", description="Set the verified tick emoji reaction (omit or 'clear' for default)")
     @app_commands.describe(emoji="Emoji or custom server emoji string")
