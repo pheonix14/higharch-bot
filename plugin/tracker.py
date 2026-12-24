@@ -6,6 +6,7 @@ import discord
 
 from _utils import optional_import
 
+certificate = optional_import("certificate")
 db = optional_import("db")
 msg_mgr = optional_import("msg")
 roles_mgr = optional_import("roles")
@@ -114,19 +115,82 @@ async def _safe_react(message, emoji: str) -> None:
         pass
 
 
-async def _notify_verifiers(channel, guild, author, unique_id: str, reply_target=None, logger=None):
+async def _notify_verifiers(
+    channel,
+    guild,
+    author,
+    unique_id: str,
+    reply_target=None,
+    logger=None,
+    user_record: dict | None = None,
+):
     if guild is None:
         return None
     if roles_mgr is not None and hasattr(roles_mgr, "ensure_monarch_role"):
         await roles_mgr.ensure_monarch_role(guild, logger=logger)
     role_tag = resolve_verifier_mention(guild)
-    notice = f"{role_tag} User {author.mention} has posted (`{unique_id}`). Please check and react to verify."
-    allowed = discord.AllowedMentions(roles=True, users=True)
+    if user_record and user_record.get("updates_muted"):
+        author_label = db.get_display_name(user_record) if db is not None and hasattr(db, "get_display_name") else getattr(author, "display_name", "Member")
+        allowed = discord.AllowedMentions(roles=True, users=False)
+    else:
+        author_label = author.mention
+        allowed = discord.AllowedMentions(roles=True, users=True)
+    notice = f"{role_tag} User {author_label} has posted (`{unique_id}`). Please check and react to verify."
     if reply_target is not None and hasattr(reply_target, "reply"):
         return await reply_target.reply(notice, allowed_mentions=allowed)
     if channel is not None and hasattr(channel, "send"):
         return await channel.send(notice, allowed_mentions=allowed)
     return None
+
+
+async def _send_rank_climb_notifications(
+    sync_result,
+    user_record: dict | None,
+    author,
+    guild,
+    reply_fn,
+    logger=None,
+) -> None:
+    if sync_result is None or not getattr(sync_result, "newly_awarded", None):
+        return
+    if user_record and user_record.get("updates_muted"):
+        return
+    if certificate is None or user_record is None:
+        return
+
+    tier = sync_result.newly_awarded[-1]
+    embed = certificate.build_rank_climb_embed(
+        user_record=user_record,
+        tier=tier,
+        role=sync_result.assigned_role,
+        project_count=sync_result.project_count,
+        next_tier=sync_result.next_tier,
+    )
+    guild_name = getattr(guild, "name", "")
+
+    def _make_cert_file():
+        buf = certificate.render_wall_of_monarch_certificate(
+            discord_user=author,
+            user_record=user_record,
+            tier=tier,
+            project_count=sync_result.project_count,
+            guild_name=guild_name,
+        )
+        return discord.File(buf, filename="wall_of_monarch.png")
+
+    if msg_mgr is not None:
+        await msg_mgr.send_update(
+            user_record,
+            None,
+            None,
+            logger=logger,
+            author=author,
+            reply_fn=reply_fn,
+            embed=embed,
+            file_factory=_make_cert_file,
+        )
+    elif reply_fn is not None:
+        await reply_fn(embed=embed, file=_make_cert_file())
 
 
 def _validate_submission(
@@ -239,12 +303,16 @@ async def process_submission(
             user["unique_id"],
             reply_target=source_message,
             logger=logger,
+            user_record=user,
         )
 
     if guild is not None and roles_mgr is not None:
         cfg = db.get_guild_settings(str(guild.id))
         if cfg.get("rank_count_mode", "verified") == "all":
-            await roles_mgr.sync_member_rank(guild, author, user_record=user, logger=logger)
+            sync_result = await roles_mgr.sync_member_rank(guild, author, user_record=user, logger=logger)
+            await _send_rank_climb_notifications(
+                sync_result, user, author, guild, reply_fn, logger=logger
+            )
 
     return True, post_id
 
@@ -321,17 +389,22 @@ async def track_slash_post(
 
     guild = getattr(interaction, "guild", None)
     channel = getattr(interaction, "channel", None)
+    post_user = db.get_user(str(interaction.user.id))
     if not interaction.response.is_done():
         await interaction.response.send_message("Post tracked!", ephemeral=True)
         if guild is not None and channel is not None:
-            verify_msg = await _notify_verifiers(channel, guild, interaction.user, uid)
+            verify_msg = await _notify_verifiers(
+                channel, guild, interaction.user, uid, logger=logger, user_record=post_user
+            )
             if verify_msg is not None:
                 db.set_post_message_id(post_id, str(verify_msg.id))
                 await _safe_react(verify_msg, PENDING_TICK)
     elif sent_holder["msg"] is not None:
         db.set_post_message_id(post_id, str(sent_holder["msg"].id))
         await _safe_react(sent_holder["msg"], PENDING_TICK)
-        await _notify_verifiers(channel, guild, interaction.user, uid, reply_target=sent_holder["msg"])
+        await _notify_verifiers(
+            channel, guild, interaction.user, uid, reply_target=sent_holder["msg"], logger=logger, user_record=post_user
+        )
     return True
 
 
@@ -409,8 +482,16 @@ async def handle_raw_reaction_add(client, payload, logger=None) -> bool:
                 client, payload.guild_id, int(post["discord_id"])
             )
             if resolved_guild is not None and author_member is not None:
-                await roles_mgr.sync_member_rank(
+                sync_result = await roles_mgr.sync_member_rank(
                     resolved_guild, author_member, user_record=post_author, logger=logger
+                )
+                await _send_rank_climb_notifications(
+                    sync_result,
+                    post_author,
+                    author_member,
+                    resolved_guild,
+                    target_msg.reply,
+                    logger=logger,
                 )
         except discord.HTTPException:
             pass
