@@ -391,6 +391,7 @@ async def _cmd_set_rank_role(guild, arg: str) -> str:
         color_hex=color_hex,
         threshold=threshold,
     )
+    edit_warn = ""
     if color_hex and roles_mgr is not None and updated.get("role_id"):
         target_role = roles_mgr._find_role_in_guild(guild, role_id=updated["role_id"])
         if target_role is not None and hasattr(target_role, "edit"):
@@ -399,13 +400,13 @@ async def _cmd_set_rank_role(guild, arg: str) -> str:
                     colour=roles_mgr.parse_hex_color(color_hex),
                     reason=f"Updated {rank_key} rank role color",
                 )
-            except (discord.Forbidden, discord.HTTPException):
-                pass
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                edit_warn = f"\nWarning: saved config, but could not update live Discord role color ({exc})."
 
     role_txt = f"<@&{updated['role_id']}>" if updated.get("role_id") else updated["role_name"]
     return (
         f"Updated **{updated['role_name']}** (`{rank_key}`): "
-        f"role {role_txt} | color `{updated['color_hex']}` | threshold **{updated['threshold']}** projects."
+        f"role {role_txt} | color `{updated['color_hex']}` | threshold **{updated['threshold']}** projects.{edit_warn}"
     )
 
 
@@ -540,8 +541,8 @@ def _parse_portfolio_args(bot, message, raw_args: str) -> tuple[object | None, s
     for tok in raw_args.split():
         if tok.startswith("<@") and tok.endswith(">"):
             continue
-        if tok.lower() in ("pdf", "md", "txt"):
-            fmt = tok.lower()
+        fmt = tok.lower()
+        break
     return target_member, fmt
 
 

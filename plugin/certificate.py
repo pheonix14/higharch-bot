@@ -66,6 +66,7 @@ def render_wall_of_monarch_certificate(
     tier: dict,
     project_count: int,
     guild_name: str = "",
+    verified_only: bool = True,
 ) -> io.BytesIO:
     """Render a PNG 'Wall of Monarch' certificate for a user reaching a rank."""
     gold_rgb = _hex_to_rgb(GOLD_HEX, (245, 158, 11))
@@ -108,9 +109,10 @@ def render_wall_of_monarch_certificate(
     # Milestone statement
     milestone_font = _load_font("value", 22)
     plural = "project" if project_count == 1 else "projects"
+    kind = "verified" if verified_only else "tracked"
     draw.text(
         (CERT_WIDTH // 2, 436),
-        f"Recognized for building {project_count} verified {plural}",
+        f"Recognized for building {project_count} {kind} {plural}",
         fill=(226, 232, 240, 255),
         font=milestone_font,
         anchor="mm",

@@ -24,7 +24,13 @@ async def _ensure_guild_roles(guild, logger=None) -> None:
     try:
         if hasattr(roles_mod, "ensure_monarch_role"):
             await roles_mod.ensure_monarch_role(guild, logger=logger)
-        if hasattr(roles_mod, "ensure_rank_roles"):
+        db_mod = optional_import("db")
+        enabled = (
+            db_mod.get_guild_settings(str(guild.id)).get("rank_roles_enabled", 1)
+            if db_mod is not None
+            else 1
+        )
+        if enabled and hasattr(roles_mod, "ensure_rank_roles"):
             await roles_mod.ensure_rank_roles(guild, logger=logger)
     except Exception as exc:
         if logger:
@@ -65,10 +71,21 @@ async def _dispatch_message(client: discord.Client, message: discord.Message, lo
         await tracker_mod.track_message(message, logger=logger)
 
 
-def _create_client(use_message_content: bool, logger=None) -> discord.Client:
+def _intent_fallback_sequence() -> tuple[tuple[bool, bool], ...]:
+    """Ordered (use_message_content, use_members) intent combinations for graceful fallback."""
+    return (
+        (True, True),
+        (True, False),
+        (False, True),
+        (False, False),
+    )
+
+
+def _create_client(use_message_content: bool, use_members: bool = False, logger=None) -> discord.Client:
     if hasattr(discord, "Intents"):
         intents = discord.Intents.default()
         intents.message_content = use_message_content
+        intents.members = use_members
         client = discord.Client(intents=intents)
     else:
         client = discord.Client()
@@ -102,6 +119,23 @@ def _create_client(use_message_content: bool, logger=None) -> discord.Client:
         await _ensure_guild_roles(guild, logger=logger)
 
     @client.event
+    async def on_member_join(member: discord.Member):
+        if getattr(member, "bot", False):
+            return
+        wom_mod = optional_import("wom")
+        if wom_mod is None or not hasattr(wom_mod, "post_wom_join_list"):
+            return
+        taskq_mod = optional_import("taskq")
+        if taskq_mod is not None and hasattr(taskq_mod, "enqueue_fire_and_forget"):
+            taskq_mod.enqueue_fire_and_forget(
+                f"guild:{member.guild.id}",
+                lambda: wom_mod.post_wom_join_list(member.guild, member, event_label="New User Joined", logger=logger),
+                logger=logger,
+            )
+        else:
+            await wom_mod.post_wom_join_list(member.guild, member, event_label="New User Joined", logger=logger)
+
+    @client.event
     async def on_message(message: discord.Message):
         if message.author.bot or client.user is None:
             return
@@ -125,20 +159,21 @@ def _create_client(use_message_content: bool, logger=None) -> discord.Client:
 
 
 async def _run_client_with_fallback(token: str, logger=None) -> None:
-    try:
-        client = _create_client(use_message_content=True, logger=logger)
-        async with client:
-            await client.start(token)
-    except discord.PrivilegedIntentsRequired:
-        if logger:
-            logger.warn(
-                "dc: Message Content Intent is disabled in Discord Developer Portal; "
-                "falling back to mention/modal mode. Enable 'Message Content Intent' "
-                "under Bot -> Privileged Gateway Intents for passive post tracking."
-            )
-        client = _create_client(use_message_content=False, logger=logger)
-        async with client:
-            await client.start(token)
+    sequence = _intent_fallback_sequence()
+    for idx, (use_msg, use_members) in enumerate(sequence):
+        try:
+            client = _create_client(use_message_content=use_msg, use_members=use_members, logger=logger)
+            async with client:
+                await client.start(token)
+            return
+        except discord.PrivilegedIntentsRequired:
+            if idx == len(sequence) - 1:
+                raise
+            if logger:
+                logger.warn(
+                    f"dc: privileged intent disabled (message_content={use_msg}, members={use_members}); "
+                    f"retrying with reduced intents..."
+                )
 
 
 def get_service_thread() -> threading.Thread | None:

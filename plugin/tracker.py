@@ -10,6 +10,8 @@ certificate = optional_import("certificate")
 db = optional_import("db")
 msg_mgr = optional_import("msg")
 roles_mgr = optional_import("roles")
+taskq = optional_import("taskq")
+wom = optional_import("wom")
 
 UID_PATTERN = re.compile(r"\bHA-[A-Z0-9]{4,}\b", re.IGNORECASE)
 _LABEL_PATTERN = re.compile(
@@ -131,7 +133,7 @@ async def _notify_verifiers(
     role_tag = resolve_verifier_mention(guild)
     if user_record and user_record.get("updates_muted"):
         author_label = db.get_display_name(user_record) if db is not None and hasattr(db, "get_display_name") else getattr(author, "display_name", "Member")
-        allowed = discord.AllowedMentions(roles=True, users=False)
+        allowed = discord.AllowedMentions(roles=True, users=False, replied_user=False, everyone=False)
     else:
         author_label = author.mention
         allowed = discord.AllowedMentions(roles=True, users=True)
@@ -167,16 +169,34 @@ async def _send_rank_climb_notifications(
         next_tier=sync_result.next_tier,
     )
     guild_name = getattr(guild, "name", "")
+    verified_only = True
+    if guild is not None and db is not None:
+        verified_only = db.get_guild_settings(str(guild.id)).get("rank_count_mode", "verified") == "verified"
 
-    def _make_cert_file():
-        buf = certificate.render_wall_of_monarch_certificate(
+    if taskq is not None and hasattr(taskq, "run_cpu"):
+        png_buf = await taskq.run_cpu(
+            certificate.render_wall_of_monarch_certificate,
+            author,
+            user_record,
+            tier,
+            sync_result.project_count,
+            guild_name,
+            verified_only=verified_only,
+        )
+    else:
+        png_buf = certificate.render_wall_of_monarch_certificate(
             discord_user=author,
             user_record=user_record,
             tier=tier,
             project_count=sync_result.project_count,
             guild_name=guild_name,
+            verified_only=verified_only,
         )
-        return discord.File(buf, filename="wall_of_monarch.png")
+    png_bytes = png_buf.getvalue()
+
+    def _make_cert_file():
+        import io
+        return discord.File(io.BytesIO(png_bytes), filename="wall_of_monarch.png")
 
     if msg_mgr is not None:
         await msg_mgr.send_update(
@@ -264,16 +284,31 @@ async def process_submission(
         return False, None
 
     desc_text = description.strip()
-    post_id = db.record_post(
-        discord_id=str(author.id),
-        unique_id=user["unique_id"],
-        title=title.strip(),
-        content=desc_text,
-        attachments_count=attachments_count,
-        channel_id=str(channel_id),
-        guild_id=str(guild.id) if guild is not None else "",
-        message_id=str(source_message.id) if source_message is not None else "",
-    )
+    lane_key = f"guild:{guild.id}" if guild is not None else f"user:{author.id}"
+
+    async def _record_and_rank():
+        before_ranks = wom.capture_rank_snapshot() if wom is not None else {}
+        pid = db.record_post(
+            discord_id=str(author.id),
+            unique_id=user["unique_id"],
+            title=title.strip(),
+            content=desc_text,
+            attachments_count=attachments_count,
+            channel_id=str(channel_id),
+            guild_id=str(guild.id) if guild is not None else "",
+            message_id=str(source_message.id) if source_message is not None else "",
+        )
+        surpass_info = None
+        if guild is not None and wom is not None:
+            surpass_info = await wom.evaluate_and_post_surpass(
+                guild, str(author.id), before_ranks, logger=logger
+            )
+        return pid, surpass_info
+
+    if taskq is not None and hasattr(taskq, "enqueue_keyed"):
+        post_id, surpass_info = await taskq.enqueue_keyed(lane_key, _record_and_rank)
+    else:
+        post_id, surpass_info = await _record_and_rank()
 
     if logger:
         logger.working(
@@ -283,15 +318,21 @@ async def process_submission(
     if source_message is not None:
         await _safe_react(source_message, PENDING_TICK)
 
+    updated_user = db.get_user(str(author.id)) or user
     att_note = f" | **Attachments:** {attachments_count}" if attachments_count else ""
-    display_name = db.get_display_name(user) if hasattr(db, "get_display_name") else user["name"]
+    surpass_note = (
+        f" | **Surpass Bonus:** +{surpass_info['bonus_xp']} XP (#{surpass_info['new_rank']})"
+        if surpass_info
+        else ""
+    )
+    display_name = db.get_display_name(updated_user) if hasattr(db, "get_display_name") else updated_user["name"]
     update_text = (
-        f"Congratulations, **{display_name}**! Post tracked (`{user['unique_id']}`)\n"
+        f"Congratulations, **{display_name}**! Post tracked (`{updated_user['unique_id']}`)\n"
         f"- **Title:** {title.strip()}{att_note}\n"
-        f"- **Progress:** +10 XP (Total Posts: {user['posts_count'] + 1} | XP: {user['xp'] + 10})"
+        f"- **Progress:** +10 XP{surpass_note} (Total Posts: {updated_user['posts_count']} | XP: {updated_user['xp']})"
     )
     if msg_mgr is not None:
-        await msg_mgr.send_update(user, None, update_text, logger=logger, author=author, reply_fn=reply_fn)
+        await msg_mgr.send_update(updated_user, None, update_text, logger=logger, author=author, reply_fn=reply_fn)
     else:
         await reply_fn(update_text)
 
@@ -300,18 +341,24 @@ async def process_submission(
             getattr(source_message, "channel", None),
             guild,
             author,
-            user["unique_id"],
+            updated_user["unique_id"],
             reply_target=source_message,
             logger=logger,
-            user_record=user,
+            user_record=updated_user,
         )
 
     if guild is not None and roles_mgr is not None:
         cfg = db.get_guild_settings(str(guild.id))
         if cfg.get("rank_count_mode", "verified") == "all":
-            sync_result = await roles_mgr.sync_member_rank(guild, author, user_record=user, logger=logger)
+            async def _sync():
+                return await roles_mgr.sync_member_rank(guild, author, user_record=updated_user, logger=logger)
+            sync_result = (
+                await taskq.enqueue_keyed(lane_key, _sync)
+                if taskq is not None and hasattr(taskq, "enqueue_keyed")
+                else await _sync()
+            )
             await _send_rank_climb_notifications(
-                sync_result, user, author, guild, reply_fn, logger=logger
+                sync_result, updated_user, author, guild, reply_fn, logger=logger
             )
 
     return True, post_id
@@ -362,15 +409,25 @@ async def track_slash_post(
 
     sent_holder = {"msg": None}
 
-    async def _slash_reply(text: str) -> None:
+    async def _slash_reply(content: str | None = None, *, embed=None, file=None) -> None:
+        send_kwargs: dict = {}
+        if content is not None:
+            send_kwargs["content"] = content
+        if embed is not None:
+            send_kwargs["embed"] = embed
+        if file is not None:
+            send_kwargs["file"] = file
         if interaction.response.is_done():
-            sent_holder["msg"] = await interaction.followup.send(text, wait=True)
+            sent = await interaction.followup.send(wait=True, **send_kwargs)
+            if sent_holder["msg"] is None:
+                sent_holder["msg"] = sent
         else:
-            await interaction.response.send_message(text)
-            try:
-                sent_holder["msg"] = await interaction.original_response()
-            except discord.HTTPException:
-                sent_holder["msg"] = None
+            await interaction.response.send_message(**send_kwargs)
+            if sent_holder["msg"] is None:
+                try:
+                    sent_holder["msg"] = await interaction.original_response()
+                except discord.HTTPException:
+                    sent_holder["msg"] = None
 
     ok, post_id = await process_submission(
         author=interaction.user,

@@ -38,9 +38,10 @@ async def send_update(
         return "muted"
 
     if user_record and user_record.get("dm_mode"):
-        dm_file = file_factory() if file_factory is not None else None
-        if dm is not None and await dm.send_dm(target_author, content=content, embed=embed, file=dm_file, logger=logger):
-            return "dm"
+        if dm is not None:
+            dm_file = file_factory() if file_factory is not None else None
+            if await dm.send_dm(target_author, content=content, embed=embed, file=dm_file, logger=logger):
+                return "dm"
         if send_reply is not None:
             fallback_text = "(DM unavailable; sent here instead)"
             if content:

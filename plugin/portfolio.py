@@ -45,8 +45,7 @@ def _resolve_display_name(user_record: dict) -> str:
 def _resolve_rank_label(user_record: dict, posts: list[dict], guild_id: str | int | None) -> str:
     if roles_mgr is not None and guild_id is not None:
         _, current_tier, _, _ = roles_mgr.get_user_rank_progress(user_record["discord_id"], guild_id)
-        if current_tier is not None:
-            return current_tier["role_name"]
+        return current_tier["role_name"] if current_tier is not None else "Builder"
     verified_count = sum(1 for p in posts if p.get("verified"))
     if verified_count >= 30:
         return "Elite Builder"
