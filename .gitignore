@@ -4,3 +4,7 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+.worktrees/
+.godmode/
+.pytest_cache/
+.ruff_cache/
