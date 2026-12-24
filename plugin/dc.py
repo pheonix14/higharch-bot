@@ -1,6 +1,7 @@
 """Discord gateway lifecycle, event dispatch, and auto-reconnection."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import re
 import threading
 import time
@@ -35,6 +36,82 @@ async def _ensure_guild_roles(guild, logger=None) -> None:
     except Exception as exc:
         if logger:
             logger.warn(f"dc: role bootstrap skipped for guild {getattr(guild, 'id', '?')}: {exc}")
+
+
+def _previous_rank_windows(now: datetime) -> tuple[tuple[str, str, str, str], ...]:
+    today = now.date()
+    today_start = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc)
+    daily_start = today_start - timedelta(days=1)
+    week_start = today_start - timedelta(days=today.weekday())
+    weekly_start = week_start - timedelta(days=7)
+    month_start = today_start.replace(day=1)
+    previous_month_end = month_start
+    previous_month_start = (month_start - timedelta(days=1)).replace(day=1)
+    return (
+        ("daily", daily_start.date().isoformat(), daily_start.isoformat(), today_start.isoformat()),
+        ("weekly", f"{weekly_start.date().isoformat()}..{week_start.date().isoformat()}", weekly_start.isoformat(), week_start.isoformat()),
+        ("monthly", previous_month_start.strftime("%Y-%m"), previous_month_start.isoformat(), previous_month_end.isoformat()),
+    )
+
+
+def _rank_period_label(period: str, period_key: str) -> str:
+    if period == "daily":
+        return f"Daily Rankings — {period_key} UTC"
+    if period == "weekly":
+        start, end = period_key.split("..", 1)
+        return f"Weekly Rankings — {start} to {end} UTC"
+    return f"Monthly Rankings — {period_key} UTC"
+
+
+async def _publish_rank_period(client, guild, channel, period: str, period_key: str, start_at: str, end_at: str, logger=None) -> None:
+    db_mod = optional_import("db")
+    if db_mod is None or db_mod.rank_period_was_posted(str(guild.id), period, period_key):
+        return
+    rows = db_mod.get_period_leaderboard(str(guild.id), start_at, end_at, limit=10)
+    if rows:
+        body = "\n".join(
+            f"**#{index}** {row.get('nickname') or row['name']} (`{row['unique_id']}`) — "
+            f"{row['projects']} build(s), {row['xp']} XP"
+            for index, row in enumerate(rows, start=1)
+        )
+    else:
+        body = "No builds were recorded in this period."
+    embed = discord.Embed(
+        title=_rank_period_label(period, period_key),
+        description=body,
+        color=discord.Color.blurple(),
+    )
+    await channel.send(embed=embed)
+    db_mod.mark_rank_period_posted(str(guild.id), period, period_key)
+    if logger:
+        logger.working(f"dc: posted {period} rankings for guild {guild.id}")
+
+
+async def _rank_scheduler(client, logger=None) -> None:
+    while not client.is_closed():
+        db_mod = optional_import("db")
+        if db_mod is not None:
+            windows = _previous_rank_windows(datetime.now(timezone.utc))
+            for guild in getattr(client, "guilds", []) or []:
+                cfg = db_mod.get_guild_settings(str(guild.id))
+                channel_id = cfg.get("rank_channel_id") or ""
+                if not channel_id:
+                    continue
+                channel = guild.get_channel(int(channel_id)) if hasattr(guild, "get_channel") else None
+                if channel is None:
+                    try:
+                        channel = await client.fetch_channel(int(channel_id))
+                    except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+                        if logger:
+                            logger.warn(f"dc: cannot reach configured rank channel {channel_id}: {exc}")
+                        continue
+                for period, key, start_at, end_at in windows:
+                    try:
+                        await _publish_rank_period(client, guild, channel, period, key, start_at, end_at, logger=logger)
+                    except (discord.Forbidden, discord.HTTPException) as exc:
+                        if logger:
+                            logger.warn(f"dc: failed posting {period} rankings in guild {guild.id}: {exc}")
+        await asyncio.sleep(60)
 
 
 async def _dispatch_message(client: discord.Client, message: discord.Message, logger=None) -> None:
@@ -121,9 +198,17 @@ def _create_client(use_message_content: bool, use_members: bool = False, logger=
         if logger:
             logger.working(msg)
             logger.working(f"dc: Invite Bot: {invite_url}")
+            if not use_message_content:
+                logger.warn("dc: prefix commands and message submissions need Message Content Intent enabled in the Discord Developer Portal")
         else:
             print(msg, flush=True)
             print(f"Invite Bot: {invite_url}", flush=True)
+            if not use_message_content:
+                print("Message Content Intent is off; prefix commands and message submissions need it enabled in the Discord Developer Portal.", flush=True)
+
+        scheduler = getattr(client, "_higharch_rank_scheduler", None)
+        if scheduler is None or scheduler.done():
+            client._higharch_rank_scheduler = asyncio.create_task(_rank_scheduler(client, logger=logger))
 
     @client.event
     async def on_guild_join(guild: discord.Guild):
@@ -155,6 +240,11 @@ def _create_client(use_message_content: bool, use_members: bool = False, logger=
         except Exception as exc:
             if logger:
                 logger.error(f"dc: message handling error: {exc}")
+            try:
+                await message.reply("I hit an error while handling that request. Please check that I can read and reply in this channel, then try again.")
+            except discord.HTTPException as reply_exc:
+                if logger:
+                    logger.error(f"dc: unable to send message error reply: {reply_exc}")
 
     @client.event
     async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):

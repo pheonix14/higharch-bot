@@ -34,11 +34,16 @@ Plug-and-play Discord bot and modular plugin runner built with `discord.py`.
 Use `/` slash commands, the server prefix (default `!`, e.g. `!portfolio` or `!mute`), or tag the bot before a command (for example `/register` or `@archy register`):
 
 - `/register` | `!register` - Register with Name, College, and Course to get a Unique ID
-- `/post` - Submit a tracked post (`title`, `description` > 60 chars, optional `unique_id` and `attachment`)
+- `/post` - Submit a tracked build and publish its title, description, tech stack, and attachment link in the channel (`description` at least 60 chars)
 - `/posts` | `!posts` - View your recent tracked posts
 - `/projects` | `!projects [@member]` - Show list of tracked projects
 - `/portfolio` | `!portfolio [@member] [pdf|md|txt]` - Generate a document listing all built projects with descriptions
-- `/buildclubid` | `!buildclubid <id|clear>` - Link or view your Build Club ID (e.g. `BCL-AOT-0154`)
+- `/buildclubid` | `!set BCL-AECWB-0154` - Link the Build Club ID issued by your Pogo bot; this helper does not generate that ID
+- `!myid` - Ask for your college and return its configured Google Drive ID folder
+- `!set ub #channel|id` | `!set cb #channel|id` - Track unique self-built and completed guided builds in their configured channels
+- `!rank #channel` - Set the daily, weekly, and monthly ranking channel (UTC)
+- `!disable [#channel]` | `!enable [#channel]` - Disable or restore bot commands in one channel
+- `!set college <college name> <Google Drive folder URL>` - Admin: configure the folder used by `!myid`
 - `/roles` | `!roles` - View Monarch verifier setup, rank role tiers (`Rising Builder` @ 10, `Skilled Builder` @ 20, `Elite Builder` @ 30), and progress
 - `/p` | `/profile` | `!p` | `!profile` - View your profile (or another member via `/profile member`)
 - `/status` | `!status` - View your account and last post status
@@ -65,15 +70,18 @@ Use `/` slash commands, the server prefix (default `!`, e.g. `!portfolio` or `!m
 
 ## Post Tracking Format
 
-Posts are only tracked when they include a registered `id`, `title`, and `description` longer than 60 characters (attachments are optional):
+Posts are only tracked when they include a linked Pogo/Build Club ID, project name, and description of at least 60 characters (attachments are optional):
 
 ```text
-id: HA-1A2B
-title: Your title
-description: Your detailed description with more than 60 characters...
+id: BCL-AECWB-0154
+project name: Your project name
+description: Example: A Discord bot that records project submissions, tracks builder progress, and lets moderators verify completed work.
+tech stack: Python, Discord.py, SQLite
 ```
 
-Comma-separated (`HA-1A2B, Your title, Your detailed description...`), multi-line, and `/post` slash submissions are all supported. Unmet criteria return an error message listing what is missing.
+Replace the example details with your own project description. The description must be at least 60 characters.
+
+Comma-separated, multi-line, and `/post` slash submissions are supported. Attach files to the Discord message to include attachments. Posts in the configured `ub` channel count as unique self-built; posts in the `cb` channel count as completed guided builds. Unmet criteria return an error message listing what is missing.
 
 ## Setup (Local, Docker, Render & Wispbyte)
 

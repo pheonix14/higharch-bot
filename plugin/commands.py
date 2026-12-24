@@ -1,5 +1,6 @@
 """Mention command router, help pagination, and server channel/role config."""
 
+import asyncio
 import math
 import re
 
@@ -21,6 +22,7 @@ tracker = optional_import("tracker")
 
 CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
 ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
+POGO_ID_RE = re.compile(r"^BCL-[A-Z0-9]+-\d{4}$", re.IGNORECASE)
 
 _RANK_COLOR_PRESETS = {
     "green": "#22C55E",
@@ -50,6 +52,12 @@ _ADMIN_CMD_NAMES = frozenset({
     "set_prefix",
     "wom",
     "buildclub",
+    "disable",
+    "enable",
+    "set nb",
+    "set ub",
+    "set cb",
+    "set college",
     "roles enable",
     "roles disable",
     "roles on",
@@ -74,6 +82,13 @@ _ADMIN_CMD_PREFIXES = (
     "buildclub ",
     "roles mode ",
     "roles stack ",
+    "set nb ",
+    "set ub ",
+    "set cb ",
+    "set college ",
+    "rank ",
+    "disable ",
+    "enable ",
 )
 _MSG_BOOL_FLAGS = {
     "mute": ("handle_mute", True),
@@ -127,6 +142,16 @@ def check_channel_allowed(
     return f"Commands are restricted to <#{bot_channel_id}>. Please run commands there."
 
 
+def check_command_channel_disabled(guild, channel_id, member=None, command: str = "") -> str | None:
+    if guild is None or db is None or channel_id is None:
+        return None
+    if not db.is_command_channel_disabled(str(guild.id), str(channel_id)):
+        return None
+    if is_guild_admin(member) and command in ("enable", "disable"):
+        return None
+    return "Bot commands are disabled in this channel. Please use them in another channel."
+
+
 def build_server_settings_text(guild) -> str:
     if guild is None:
         return "Server settings can only be viewed inside a server."
@@ -138,6 +163,11 @@ def build_server_settings_text(guild) -> str:
     emoji = cfg.get("verified_emoji") or "Default check tick"
     prefix = cfg.get("prefix") or "!"
     wom_ch = f"<#{cfg['wom_channel_id']}>" if cfg.get("wom_channel_id") else "Not set (`wom <#channel>`)"
+    rank_ch = f"<#{cfg['rank_channel_id']}>" if cfg.get("rank_channel_id") else "Not set (`rank <#channel>`)"
+    self_ch = f"<#{cfg['build_self_channel_id']}>" if cfg.get("build_self_channel_id") else "Not set"
+    guided_ch = f"<#{cfg['build_guided_channel_id']}>" if cfg.get("build_guided_channel_id") else "Not set"
+    disabled_ids = [item for item in str(cfg.get("disabled_command_channels") or "").split(",") if item]
+    disabled_ch = ", ".join(f"<#{item}>" for item in disabled_ids) if disabled_ids else "None"
     rank_state = "Enabled" if cfg.get("rank_roles_enabled", 1) else "Disabled"
     count_mode = cfg.get("rank_count_mode", "verified")
     stack_mode = "Stack" if cfg.get("rank_stack_roles", 0) else "Replace"
@@ -146,6 +176,10 @@ def build_server_settings_text(guild) -> str:
         f"- **Command Prefix:** `{prefix}`\n"
         f"- **Command Channel:** {ch}\n"
         f"- **Wall of Monarch Channel:** {wom_ch}\n"
+        f"- **Ranking Channel:** {rank_ch}\n"
+        f"- **Unique Self-Build Channel:** {self_ch}\n"
+        f"- **Completed Guided Build Channel:** {guided_ch}\n"
+        f"- **Commands Disabled In:** {disabled_ch}\n"
         f"- **Monarch / Verifier Role:** {role}\n"
         f"- **Verified Reaction:** {emoji}\n"
         f"- **Rank Roles:** {rank_state} (`mode: {count_mode}`, `roles: {stack_mode}`)"
@@ -157,12 +191,14 @@ def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed
         (
             "Bot Guide - Overview & Post Format",
             f"Use `/` slash commands, `{prefix}` prefix commands (like `{prefix}portfolio`), or tag {tag} before a command.\n\n"
-            "**Tracking Posts Format** (attachments optional, description > 60 chars):\n"
+            "**Tracking Posts Format** (attachments optional, description at least 60 chars):\n"
             "```\n"
-            "id: HA-1A2B\n"
-            "title: Your title\n"
-            "description: Your detailed description (more than 60 characters)...\n"
+            "id: BCL-AECWB-0154\n"
+            "project name: Your project name\n"
+            "description: Example: A Discord bot that records project submissions, tracks builder progress, and lets moderators verify completed work.\n"
+            "tech stack: Python, Discord.py, SQLite\n"
             "```\n"
+            "Replace the example details with your own project description.\n"
             "Holders of the **Monarch** role react with the tick to verify posts. Verified builders climb colored rank roles "
             "(**Rising** @ 10, **Skilled** @ 20, **Elite** @ 30), earn **Wall of Monarch** certificates, gain **+5 XP** per "
             "surpassed builder in the `wom` channel, and appear in embedded newcomer lists.",
@@ -170,6 +206,7 @@ def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed
         (
             "Bot Guide - Profile & Custom Cards",
             f"- `/register` | `{prefix}register` | {tag} `register` - Register and get a Unique ID\n"
+            f"- `{prefix}myid` - Enter your college and get its Build Club ID folder link\n"
             f"- `/profile` | `/p` | `{prefix}profile` | `{prefix}p` - View your profile (or another member)\n"
             f"- `/status` | `{prefix}status` - Account status, mute/DM mode, and last post\n"
             f"- `/progress` | `/pr` | `{prefix}progress` | `{prefix}pr` - Tracked posts, XP, and level\n"
@@ -182,9 +219,10 @@ def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed
             f"- `/posts` | `{prefix}posts` - View your recent tracked posts\n"
             f"- `/projects` | `{prefix}projects [@user]` - List tracked projects\n"
             f"- `/portfolio` | `{prefix}portfolio [@user] [pdf|md|txt]` - Export document of all projects & descriptions\n"
-            f"- `/buildclubid` | `{prefix}buildclubid <id|clear>` | `{prefix}bcid` - Link, view, or unlink Build Club ID\n"
+            f"- `/buildclubid` | `{prefix}set BCL-AECWB-0154` - Link the ID issued by your Pogo bot\n"
+            f"- `{prefix}buildclubid <id|clear>` | `{prefix}bcid` - View or unlink your linked ID\n"
             f"- `/roles` | `{prefix}roles` - View Monarch & rank roles (10 / 20 / 30 projects)\n"
-            f"- `/rank` | `{prefix}rank` - View your leaderboard rank & XP\n"
+            f"- `/rank` | `{prefix}rank` - View your rank; admins can use `{prefix}rank #channel` for scheduled rankings\n"
             f"- `/leaderboard` | `{prefix}leaderboard` - View top builders leaderboard",
         ),
         (
@@ -205,6 +243,9 @@ def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed
             f"- `/set_rank_role` | `{prefix}setrankrole <tier> [@role] [#HEX] [threshold]` - Customize rank tiers\n"
             f"- `/wom` | `{prefix}wom <#channel|id|status|clear>` - Set Wall of Monarch ranking & join channel\n"
             f"- `/buildclub` | `{prefix}buildclub <links|link|unlink>` - Manage Build Club ID links\n"
+            f"- `{prefix}set ub #channel|id` / `{prefix}set cb #channel|id` - Set unique self-build / completed guided-build channels\n"
+            f"- `{prefix}set college <name> <Google Drive folder URL>` - Save a college ID folder for `{prefix}myid`\n"
+            f"- `{prefix}disable [#channel]` / `{prefix}enable [#channel]` - Disable or restore commands in a channel\n"
             f"- `/set_prefix` | `{prefix}setprefix <prefix>` - Change server command prefix\n"
             f"- `/set_channel` | `{prefix}setchannel [#channel]` - Lock bot commands to one channel\n"
             f"- `/clear_channel` | `{prefix}clearchannel` - Allow bot commands in all channels\n"
@@ -472,6 +513,128 @@ def _cmd_wom_channel(message, arg: str, logger=None) -> str:
     return f"Wall of Monarch (`wom`) channel set to <#{target_ch_id}>."
 
 
+def _resolve_channel_id(guild, channel_arg: str) -> tuple[str | None, str | None]:
+    cleaned = (channel_arg or "").strip()
+    match = CHANNEL_MENTION_RE.search(cleaned)
+    channel_id = match.group(1) if match else (cleaned if cleaned.isdigit() else None)
+    if not channel_id:
+        return None, "Provide a channel mention (`#channel`) or numeric channel ID."
+    if hasattr(guild, "get_channel") and guild.get_channel(int(channel_id)) is None:
+        return None, f"Channel `{channel_id}` was not found in this server."
+    return channel_id, None
+
+
+def _cmd_set_build_channel(message, kind: str, arg: str, logger=None) -> str:
+    guild = message.guild
+    self_build = kind in ("ub", "nb")
+    cleaned = arg.strip()
+    if cleaned.lower() in ("clear", "reset", "none", "off"):
+        db.set_guild_build_channel(str(guild.id), "ub" if self_build else "cb", "")
+        return f"{'Unique self-build' if self_build else 'Completed guided-build'} channel cleared."
+    channel_id, error = _resolve_channel_id(guild, cleaned)
+    if error:
+        return f"Usage: `set {'ub' if self_build else 'cb'} #channel|channel_id|clear`. {error}"
+    cfg = db.get_guild_settings(str(guild.id))
+    other_field = "build_guided_channel_id" if self_build else "build_self_channel_id"
+    if cfg.get(other_field) and str(cfg[other_field]) == str(channel_id):
+        return "Use separate channels for unique self-builds (`ub`) and completed guided builds (`cb`) so portfolio counts stay accurate."
+    db.set_guild_build_channel(str(guild.id), "ub" if self_build else "cb", channel_id)
+    if logger:
+        logger.working(f"commands: guild {guild.id} set {'ub' if self_build else 'cb'} build channel to {channel_id}")
+    label = "Unique self-built builds" if self_build else "Completed guided builds"
+    return f"{label} will be tracked in <#{channel_id}>. Build submissions in other channels will be ignored."
+
+
+def _cmd_set_college_drive(guild, arg: str) -> str:
+    url_match = re.search(r"https://drive\.google\.com/\S+", arg, flags=re.IGNORECASE)
+    if not url_match:
+        return "Usage: `set college <college name> <Google Drive folder URL>`."
+    url = url_match.group(0).strip("<>.,)")
+    college = arg[:url_match.start()].strip().rstrip("|-").strip()
+    try:
+        link = db.set_college_drive_link(str(guild.id), college, url)
+    except ValueError as exc:
+        return str(exc)
+    return f"Saved the Build Club ID folder for **{link['college_name']}**."
+
+
+def _cmd_rank_channel(message, arg: str) -> str:
+    cleaned = arg.strip()
+    if cleaned.lower() in ("clear", "reset", "none", "off"):
+        db.set_guild_rank_channel(str(message.guild.id), "")
+        return "Scheduled ranking channel cleared."
+    if cleaned.lower() in ("status", "show"):
+        current = db.get_guild_settings(str(message.guild.id)).get("rank_channel_id") or ""
+        return f"Scheduled rankings post in <#{current}>." if current else "Scheduled ranking channel is not set."
+    channel_id, error = _resolve_channel_id(message.guild, cleaned)
+    if error:
+        return f"Usage: `rank #channel|channel_id|status|clear`. {error}"
+    db.set_guild_rank_channel(str(message.guild.id), channel_id)
+    return f"Daily, weekly, and monthly build rankings will post in <#{channel_id}> (UTC schedule)."
+
+
+def _cmd_toggle_channel_commands(message, arg: str, disabled: bool) -> str:
+    channel_arg = arg.strip()
+    if not channel_arg:
+        channel_id = str(message.channel.id)
+    else:
+        channel_id, error = _resolve_channel_id(message.guild, channel_arg)
+        if error:
+            verb = "disable" if disabled else "enable"
+            return f"Usage: `{verb} [#channel|channel_id]`. {error}"
+    db.set_command_channel_disabled(str(message.guild.id), channel_id, disabled=disabled)
+    return (
+        f"Bot commands are disabled in <#{channel_id}>."
+        if disabled
+        else f"Bot commands are enabled in <#{channel_id}>."
+    )
+
+
+async def _handle_myid(bot, message) -> None:
+    guild = getattr(message, "guild", None)
+    if guild is None:
+        await message.reply("`myid` can only look up college folders inside a server.")
+        return
+    if db is None:
+        await message.reply("Storage plugin (`db.py`) is unavailable.")
+        return
+    configured = db.list_college_drive_links(str(guild.id))
+    names = ", ".join(f"**{row['college_name']}**" for row in configured) if configured else "No college folders are set up yet."
+    await message.channel.send(
+        f"{message.author.mention} Which college are you from?\n"
+        f"Available college folders: {names}\n"
+        "Reply with your college name."
+    )
+
+    def check(reply):
+        return (
+            reply.author.id == message.author.id
+            and reply.channel.id == message.channel.id
+            and bool((reply.content or "").strip())
+        )
+
+    try:
+        answer = await bot.wait_for("message", check=check, timeout=60.0)
+    except asyncio.TimeoutError:
+        await message.channel.send(f"{message.author.mention} College lookup timed out. Run `!myid` again when ready.")
+        return
+
+    link = db.get_college_drive_link(str(guild.id), answer.content.strip())
+    if link:
+        await message.channel.send(f"{message.author.mention} Here is the **{link['college_name']}** Build Club ID folder: {link['drive_url']}")
+        return
+    if configured:
+        await message.channel.send(
+            f"{message.author.mention} I couldn't find a folder for **{answer.content.strip()}**. "
+            "Check the college name or ask a server admin to add its Google Drive folder."
+        )
+    else:
+        await message.channel.send(
+            f"{message.author.mention} No college folders are configured yet. A server admin can add one with "
+            "`!set college <college name> <Google Drive folder URL>`."
+        )
+
+
 async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None, bot_id: int | None = None) -> None:
     guild = getattr(message, "guild", None)
     if guild is None:
@@ -525,6 +688,20 @@ async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None,
         )
         await message.reply(embed=embed)
         return
+    elif cmd.startswith("set ub ") or cmd == "set ub":
+        reply = _cmd_set_build_channel(message, "ub", normalized[len("set ub"):].strip(), logger=logger)
+    elif cmd.startswith("set nb ") or cmd == "set nb":
+        reply = _cmd_set_build_channel(message, "nb", normalized[len("set nb"):].strip(), logger=logger)
+    elif cmd.startswith("set cb ") or cmd == "set cb":
+        reply = _cmd_set_build_channel(message, "cb", normalized[len("set cb"):].strip(), logger=logger)
+    elif cmd.startswith("set college ") or cmd == "set college":
+        reply = _cmd_set_college_drive(guild, normalized[len("set college"):].strip())
+    elif cmd == "rank" or cmd.startswith("rank "):
+        reply = _cmd_rank_channel(message, normalized[len("rank"):].strip())
+    elif cmd == "disable" or cmd.startswith("disable "):
+        reply = _cmd_toggle_channel_commands(message, normalized[len("disable"):].strip(), disabled=True)
+    elif cmd == "enable" or cmd.startswith("enable "):
+        reply = _cmd_toggle_channel_commands(message, normalized[len("enable"):].strip(), disabled=False)
     else:
         reply = build_server_settings_text(guild)
     await message.reply(reply)
@@ -554,6 +731,7 @@ def _is_recognized_command(cmd: str) -> bool:
         or cmd in _MSG_BOOL_FLAGS
         or cmd in (
             "register",
+            "myid",
             "settings",
             "nickname",
             "set nickname",
@@ -567,6 +745,7 @@ def _is_recognized_command(cmd: str) -> bool:
             "bcid",
             "setbuildclubid",
             "buildclubidset",
+            "set",
         )
         or cmd in (
             "profile card",
@@ -586,6 +765,8 @@ def _is_recognized_command(cmd: str) -> bool:
             "set nickname ",
             "pcc ",
             "projects ",
+            "myid ",
+            "set ",
             "portfolio ",
             "buildclubid ",
             "bcid ",
@@ -631,6 +812,16 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
     tag = _bot_mention(bot)
 
     is_submission = not _is_recognized_mention(cmd) and tracker is not None and tracker.is_submission_attempt(cmd_text)
+    command_name = cmd.split(None, 1)[0] if cmd else ""
+    disabled_err = check_command_channel_disabled(
+        getattr(message, "guild", None),
+        getattr(getattr(message, "channel", None), "id", None),
+        member=getattr(message, "author", None),
+        command=command_name,
+    )
+    if disabled_err and not is_submission:
+        await message.reply(disabled_err)
+        return
     if not is_submission:
         channel_err = check_channel_allowed(
             getattr(message, "guild", None),
@@ -652,6 +843,38 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
             await message.reply("`register` plugin is currently disabled.")
             return
         await register.handle_register(bot, message, logger=logger)
+        return
+
+    if cmd == "myid":
+        await _handle_myid(bot, message)
+        return
+
+    if cmd == "set" or cmd.startswith("set "):
+        rest = normalized[len("set"):].strip()
+        parts = rest.split(None, 1)
+        if len(parts) >= 2 and parts[0].lower() in ("nb", "cb", "college"):
+            await message.reply("Only server admins or managers can configure build channels and college folders.")
+            return
+        build_id = parts[0] if parts else ""
+        if not build_id:
+            await message.reply("Usage: `!set BCL-AECWB-0154` to link your Build Club ID.")
+            return
+        if not POGO_ID_RE.fullmatch(build_id):
+            await message.reply("Use the Pogo ID format `BCL-AECWB-0154` with `!set <id>`. Your ID must start with `BCL-` and end with four digits.")
+            return
+        if buildclub is None:
+            await message.reply("`buildclub` plugin is currently disabled.")
+            return
+        guild = getattr(message, "guild", None)
+        cur_prefix = db.get_guild_settings(str(guild.id)).get("prefix", "!") if guild is not None and db is not None else "!"
+        embed = buildclub.handle_buildclubid(
+            guild,
+            message.author,
+            prefix=cur_prefix,
+            raw_id=build_id,
+            club_name=parts[1] if len(parts) > 1 else None,
+        )
+        await message.reply(embed=embed)
         return
 
     if cmd == "portfolio" or cmd.startswith("portfolio "):

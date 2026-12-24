@@ -47,6 +47,15 @@ class _ArchyTree(app_commands.CommandTree):
         if err:
             await interaction.response.send_message(err, ephemeral=True)
             return False
+        disabled_err = cmd_mgr.check_command_channel_disabled(
+            getattr(interaction, "guild", None),
+            getattr(interaction, "channel_id", None),
+            member=getattr(interaction, "user", None),
+            command=cmd_name,
+        )
+        if disabled_err:
+            await interaction.response.send_message(disabled_err, ephemeral=True)
+            return False
         return True
 
 
@@ -281,7 +290,7 @@ def _register_tracking_commands(tree: app_commands.CommandTree, client: discord.
             return
         await interaction.followup.send(summary, file=discord.File(buf, filename=filename))
 
-    @tree.command(name="buildclubid", description="Link or view your Build Club ID (e.g. BCL-AOT-0154)")
+    @tree.command(name="buildclubid", description="Link or view your Pogo bot Build Club ID (e.g. BCL-AECWB-0154)")
     @app_commands.describe(
         build_club_id="Your Build Club ID (omit to view current link)",
         club_name="Optional Build Club display name",
@@ -317,11 +326,12 @@ def _register_tracking_commands(tree: app_commands.CommandTree, client: discord.
         embed = roles_mgr.build_roles_embed(interaction.guild, member=interaction.user)
         await interaction.response.send_message(embed=embed)
 
-    @tree.command(name="post", description="Submit a tracked post (requires description > 60 characters)")
+    @tree.command(name="post", description="Submit a tracked build (description must be at least 60 characters)")
     @app_commands.describe(
         title="Post title",
-        description="Detailed description (must be more than 60 characters)",
-        unique_id="Optional Unique ID (uses your registered ID if omitted)",
+        description="Detailed description (at least 60 characters)",
+        unique_id="Build Club ID (BCL-...); uses your linked ID if omitted",
+        tech_stack="Languages, frameworks, and tools used",
         attachment="Optional file attachment",
     )
     async def slash_post(
@@ -329,6 +339,7 @@ def _register_tracking_commands(tree: app_commands.CommandTree, client: discord.
         title: str,
         description: str,
         unique_id: str | None = None,
+        tech_stack: str | None = None,
         attachment: discord.Attachment | None = None,
     ):
         if await _require_plugin(interaction, tracker, "tracker"):
@@ -337,6 +348,7 @@ def _register_tracking_commands(tree: app_commands.CommandTree, client: discord.
                 title=title,
                 description=description,
                 unique_id=unique_id,
+                tech_stack=tech_stack,
                 attachment=attachment,
                 logger=logger,
             )

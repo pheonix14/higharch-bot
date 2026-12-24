@@ -49,7 +49,7 @@ def handle_buildclubid(
             )
         return discord.Embed(
             title="No Build Club ID Linked",
-            description=f"You do not have a linked Build Club ID yet. Use `{prefix}buildclubid <your_id>` to link one.",
+            description=f"You do not have a linked Build Club ID yet. Use `{prefix}set <your_id>` to link the ID issued by your Pogo bot.",
             color=discord.Color.blurple(),
         )
 
@@ -60,7 +60,7 @@ def handle_buildclubid(
                 title="Build Club ID Not Linked",
                 description=(
                     f"You haven't linked your Build Club ID yet.\n"
-                    f"Run `{prefix}buildclubid <your_id>` (for example `{prefix}buildclubid BCL-AOT-0154`) "
+                    f"Run `{prefix}set <your_id>` (for example `{prefix}set BCL-AECWB-0154`) "
                     f"or `/buildclubid`."
                 ),
                 color=discord.Color.blurple(),
@@ -70,13 +70,19 @@ def handle_buildclubid(
             title="Your Linked Build Club ID",
             description=(
                 f"{mention} is linked to `{link['build_club_id']}`{name_line}.\n"
-                f"Run `{prefix}buildclubid <new_id>` to update or `{prefix}buildclubid clear` to unlink."
+                f"Run `{prefix}set <new_id>` to update, or `{prefix}buildclubid clear` to unlink."
             ),
             color=discord.Color.blurple(),
         )
 
     try:
-        link = db.set_build_club_id(gid, uid, raw_id, club_name=club_name)
+        link = db.set_build_club_id(
+            gid,
+            uid,
+            raw_id,
+            club_name=club_name,
+            display_name=getattr(user, "display_name", None) or getattr(user, "name", None),
+        )
     except db.BuildClubError as exc:
         return discord.Embed(
             title="Could Not Link Build Club ID",
@@ -145,7 +151,14 @@ def handle_buildclub_admin(
             )
         club_name = " ".join(tokens[2:]).strip() if len(tokens) > 2 else None
         try:
-            link = db.set_build_club_id(gid, target_uid, tokens[1], club_name=club_name)
+            target_member = other_mentions[0] if other_mentions else None
+            link = db.set_build_club_id(
+                gid,
+                target_uid,
+                tokens[1],
+                club_name=club_name,
+                display_name=getattr(target_member, "display_name", None) or getattr(target_member, "name", None),
+            )
         except db.BuildClubError as exc:
             return discord.Embed(title="Link Failed", description=str(exc), color=discord.Color.red())
         return discord.Embed(

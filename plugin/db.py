@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 import threading
 
@@ -42,6 +43,8 @@ _POST_MIGRATIONS = {
     "verified": "INTEGER NOT NULL DEFAULT 0",
     "verified_by": "TEXT NOT NULL DEFAULT ''",
     "verified_at": "TEXT",
+    "tech_stack": "TEXT NOT NULL DEFAULT ''",
+    "build_type": "TEXT NOT NULL DEFAULT ''",
 }
 
 _GUILD_MIGRATIONS = {
@@ -50,6 +53,10 @@ _GUILD_MIGRATIONS = {
     "rank_count_mode": "TEXT NOT NULL DEFAULT 'verified'",
     "rank_stack_roles": "INTEGER NOT NULL DEFAULT 0",
     "wom_channel_id": "TEXT NOT NULL DEFAULT ''",
+    "build_self_channel_id": "TEXT NOT NULL DEFAULT ''",
+    "build_guided_channel_id": "TEXT NOT NULL DEFAULT ''",
+    "rank_channel_id": "TEXT NOT NULL DEFAULT ''",
+    "disabled_command_channels": "TEXT NOT NULL DEFAULT ''",
 }
 
 DEFAULT_RANK_TIERS = (
@@ -67,6 +74,10 @@ _ALLOWED_GUILD_COLUMNS = frozenset({
     "rank_count_mode",
     "rank_stack_roles",
     "wom_channel_id",
+    "build_self_channel_id",
+    "build_guided_channel_id",
+    "rank_channel_id",
+    "disabled_command_channels",
 })
 _ALLOWED_CARD_COLUMNS = frozenset({"card_bg", "card_color", "card_code_color"})
 _ALLOWED_RANK_KEYS = frozenset({tier[0] for tier in DEFAULT_RANK_TIERS})
@@ -139,6 +150,8 @@ def init_db() -> None:
                 verified INTEGER NOT NULL DEFAULT 0,
                 verified_by TEXT NOT NULL DEFAULT '',
                 verified_at TEXT,
+                tech_stack TEXT NOT NULL DEFAULT '',
+                build_type TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             )
             """
@@ -156,7 +169,11 @@ def init_db() -> None:
                 rank_roles_enabled INTEGER NOT NULL DEFAULT 1,
                 rank_count_mode TEXT NOT NULL DEFAULT 'verified',
                 rank_stack_roles INTEGER NOT NULL DEFAULT 0,
-                wom_channel_id TEXT NOT NULL DEFAULT ''
+                wom_channel_id TEXT NOT NULL DEFAULT '',
+                build_self_channel_id TEXT NOT NULL DEFAULT '',
+                build_guided_channel_id TEXT NOT NULL DEFAULT '',
+                rank_channel_id TEXT NOT NULL DEFAULT '',
+                disabled_command_channels TEXT NOT NULL DEFAULT ''
             )
             """
         )
@@ -172,6 +189,31 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (guild_id, discord_id),
                 UNIQUE (guild_id, build_club_id)
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS college_drive_links (
+                guild_id TEXT NOT NULL,
+                college_key TEXT NOT NULL,
+                college_name TEXT NOT NULL,
+                drive_url TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (guild_id, college_key)
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS rank_period_posts (
+                guild_id TEXT NOT NULL,
+                period TEXT NOT NULL,
+                period_key TEXT NOT NULL,
+                posted_at TEXT NOT NULL,
+                PRIMARY KEY (guild_id, period, period_key)
             )
             """
         )
@@ -284,6 +326,8 @@ def record_post(
     attachments_count: int = 0,
     guild_id: str = "",
     message_id: str = "",
+    tech_stack: str = "",
+    build_type: str = "",
 ) -> int:
     now = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
@@ -291,9 +335,9 @@ def record_post(
             """
             INSERT INTO posts (
                 discord_id, unique_id, title, content, attachments_count,
-                channel_id, guild_id, message_id, created_at
+                channel_id, guild_id, message_id, tech_stack, build_type, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(discord_id),
@@ -304,6 +348,8 @@ def record_post(
                 str(channel_id),
                 str(guild_id or ""),
                 str(message_id or ""),
+                str(tech_stack or "")[:500],
+                str(build_type or ""),
                 now,
             ),
         )
@@ -485,6 +531,10 @@ def get_guild_settings(guild_id: str) -> dict:
             data.setdefault("rank_count_mode", "verified")
             data.setdefault("rank_stack_roles", 0)
             data.setdefault("wom_channel_id", "")
+            data.setdefault("build_self_channel_id", "")
+            data.setdefault("build_guided_channel_id", "")
+            data.setdefault("rank_channel_id", "")
+            data.setdefault("disabled_command_channels", "")
             return data
     return {
         "guild_id": str(guild_id),
@@ -496,6 +546,10 @@ def get_guild_settings(guild_id: str) -> dict:
         "rank_count_mode": "verified",
         "rank_stack_roles": 0,
         "wom_channel_id": "",
+        "build_self_channel_id": "",
+        "build_guided_channel_id": "",
+        "rank_channel_id": "",
+        "disabled_command_channels": "",
     }
 
 
@@ -534,11 +588,144 @@ def set_guild_wom_channel(guild_id: str, channel_id: str) -> None:
     _upsert_guild_setting(guild_id, "wom_channel_id", str(channel_id or ""))
 
 
+def set_guild_build_channel(guild_id: str, kind: str, channel_id: str) -> None:
+    columns = {"ub": "build_self_channel_id", "nb": "build_self_channel_id", "cb": "build_guided_channel_id"}
+    key = str(kind or "").strip().lower()
+    if key not in columns:
+        raise ValueError(f"Unsupported build channel type: {kind}")
+    _upsert_guild_setting(guild_id, columns[key], str(channel_id or ""))
+
+
+def get_build_type_for_channel(guild_id: str, channel_id: str) -> str | None:
+    """Return the configured build lane for a channel, or None when unrestricted."""
+    cfg = get_guild_settings(str(guild_id))
+    channel = str(channel_id)
+    if cfg.get("build_self_channel_id") and channel == str(cfg["build_self_channel_id"]):
+        return "self-built"
+    if cfg.get("build_guided_channel_id") and channel == str(cfg["build_guided_channel_id"]):
+        return "guided"
+    return None
+
+
+def set_college_drive_link(guild_id: str, college_name: str, drive_url: str) -> dict:
+    name = " ".join(str(college_name or "").split())
+    key = name.casefold()
+    url = str(drive_url or "").strip()
+    if not name:
+        raise ValueError("College name cannot be empty.")
+    url_lower = url.lower()
+    if not url_lower.startswith(("https://drive.google.com/drive/folders/", "https://drive.google.com/open?id=")):
+        raise ValueError("Use a Google Drive folder link beginning with https://drive.google.com/drive/folders/.")
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO college_drive_links (guild_id, college_key, college_name, drive_url, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id, college_key) DO UPDATE SET
+                college_name = excluded.college_name,
+                drive_url = excluded.drive_url,
+                updated_at = excluded.updated_at
+            """,
+            (str(guild_id), key, name, url, now),
+        )
+        row = conn.execute(
+            "SELECT * FROM college_drive_links WHERE guild_id = ? AND college_key = ?",
+            (str(guild_id), key),
+        ).fetchone()
+        return dict(row)
+
+
+def get_college_drive_link(guild_id: str, college_name: str) -> dict | None:
+    key = " ".join(str(college_name or "").split()).casefold()
+    if not key:
+        return None
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM college_drive_links WHERE guild_id = ? AND college_key = ?",
+            (str(guild_id), key),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_college_drive_links(guild_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM college_drive_links WHERE guild_id = ? ORDER BY college_name COLLATE NOCASE",
+            (str(guild_id),),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def set_command_channel_disabled(guild_id: str, channel_id: str, disabled: bool = True) -> list[str]:
+    cfg = get_guild_settings(str(guild_id))
+    channels = {item for item in str(cfg.get("disabled_command_channels") or "").split(",") if item}
+    if disabled:
+        channels.add(str(channel_id))
+    else:
+        channels.discard(str(channel_id))
+    stored = ",".join(sorted(channels))
+    _upsert_guild_setting(guild_id, "disabled_command_channels", stored)
+    return sorted(channels)
+
+
+def is_command_channel_disabled(guild_id: str, channel_id: str) -> bool:
+    cfg = get_guild_settings(str(guild_id))
+    channels = {item for item in str(cfg.get("disabled_command_channels") or "").split(",") if item}
+    return str(channel_id) in channels
+
+
+def set_guild_rank_channel(guild_id: str, channel_id: str) -> None:
+    _upsert_guild_setting(guild_id, "rank_channel_id", str(channel_id or ""))
+
+
+def get_period_leaderboard(
+    guild_id: str,
+    start_at: str,
+    end_at: str,
+    limit: int = 10,
+) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT u.discord_id, u.unique_id, u.name, u.nickname,
+                   COUNT(p.id) AS projects, COUNT(p.id) * 10 AS xp
+            FROM posts p JOIN users u ON u.discord_id = p.discord_id
+            WHERE p.guild_id = ? AND p.created_at >= ? AND p.created_at < ?
+            GROUP BY u.discord_id, u.unique_id, u.name, u.nickname
+            ORDER BY projects DESC, u.created_at ASC
+            LIMIT ?
+            """,
+            (str(guild_id), start_at, end_at, max(1, int(limit))),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def mark_rank_period_posted(guild_id: str, period: str, period_key: str) -> bool:
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO rank_period_posts (guild_id, period, period_key, posted_at) VALUES (?, ?, ?, ?)",
+            (str(guild_id), str(period), str(period_key), now),
+        )
+        return cur.rowcount > 0
+
+
+def rank_period_was_posted(guild_id: str, period: str, period_key: str) -> bool:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM rank_period_posts WHERE guild_id = ? AND period = ? AND period_key = ?",
+            (str(guild_id), str(period), str(period_key)),
+        ).fetchone()
+        return row is not None
+
+
 def set_build_club_id(
     guild_id: str,
     discord_id: str,
     build_club_id: str,
     club_name: str | None = None,
+    display_name: str | None = None,
 ) -> dict:
     """Link a unique per-guild Build Club ID to a Discord account."""
     gid = str(guild_id)
@@ -554,6 +741,21 @@ def set_build_club_id(
         if owner and owner["discord_id"] != uid:
             raise BuildClubError(
                 f"Build Club ID `{clean_id}` is already linked to <@{owner['discord_id']}>."
+            )
+        account = conn.execute("SELECT discord_id FROM users WHERE discord_id = ?", (uid,)).fetchone()
+        if account is None:
+            local_id = clean_id
+            id_owner = conn.execute("SELECT discord_id FROM users WHERE unique_id = ?", (local_id,)).fetchone()
+            while id_owner is not None and id_owner["discord_id"] != uid:
+                local_id = f"HA-{secrets.token_hex(3).upper()}"
+                id_owner = conn.execute("SELECT discord_id FROM users WHERE unique_id = ?", (local_id,)).fetchone()
+            name = " ".join(str(display_name or "").split()) or f"Member {uid}"
+            conn.execute(
+                """
+                INSERT INTO users (discord_id, unique_id, name, college, course, created_at)
+                VALUES (?, ?, ?, '', '', ?)
+                """,
+                (uid, local_id, name[:100], now),
             )
         existing = conn.execute(
             "SELECT build_club_id, club_name FROM build_club_links WHERE guild_id = ? AND discord_id = ?",
