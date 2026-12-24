@@ -163,45 +163,54 @@ def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed
             "title: Your title\n"
             "description: Your detailed description (more than 60 characters)...\n"
             "```\n"
-            "Holders of the **Monarch** role can react with the tick on a post to verify it.",
+            "Holders of the **Monarch** role react with the tick to verify posts. Verified builders climb colored rank roles "
+            "(**Rising** @ 10, **Skilled** @ 20, **Elite** @ 30), earn **Wall of Monarch** certificates, gain **+5 XP** per "
+            "surpassed builder in the `wom` channel, and appear in embedded newcomer lists.",
         ),
         (
             "Bot Guide - Profile & Custom Cards",
             f"- `/register` | `{prefix}register` | {tag} `register` - Register and get a Unique ID\n"
-            f"- `/p` | `/profile` | `{prefix}profile` - View your profile\n"
-            f"- `/status` | `{prefix}status` - Account and last post status\n"
-            f"- `/pr` | `/progress` | `{prefix}pr` - Tracked posts, XP, and level\n"
-            f"- `/pc` | `/profile_card` | `{prefix}pc` - Visual PNG profile card\n"
-            f"- `/pcc` | `{prefix}pcc` - Customize card background and colors",
+            f"- `/profile` | `/p` | `{prefix}profile` | `{prefix}p` - View your profile (or another member)\n"
+            f"- `/status` | `{prefix}status` - Account status, mute/DM mode, and last post\n"
+            f"- `/progress` | `/pr` | `{prefix}progress` | `{prefix}pr` - Tracked posts, XP, and level\n"
+            f"- `/profile_card` | `/pc` | `{prefix}profile card` | `{prefix}pc` - Visual PNG profile card\n"
+            f"- `/pcc` | `{prefix}pcc [1|2] [color|#HEX]` - Customize card background, pill & ID colors",
         ),
         (
             "Bot Guide - Tracking, Portfolio & Ranks",
-            f"- `/post` - Submit tracked post (description > 60 chars)\n"
+            f"- `/post` - Submit tracked post (or send formatted text directly / {tag} `<post>`)\n"
             f"- `/posts` | `{prefix}posts` - View your recent tracked posts\n"
-            f"- `/projects` | `{prefix}projects` - List tracked projects\n"
-            f"- `/portfolio` | `{prefix}portfolio` - Download a document of all projects & descriptions\n"
-            f"- `/buildclubid` | `{prefix}buildclubid <id>` - Link your Build Club ID\n"
+            f"- `/projects` | `{prefix}projects [@user]` - List tracked projects\n"
+            f"- `/portfolio` | `{prefix}portfolio [@user] [pdf|md|txt]` - Export document of all projects & descriptions\n"
+            f"- `/buildclubid` | `{prefix}buildclubid <id|clear>` | `{prefix}bcid` - Link, view, or unlink Build Club ID\n"
             f"- `/roles` | `{prefix}roles` - View Monarch & rank roles (10 / 20 / 30 projects)\n"
-            f"- `/rank` | `/leaderboard` - Leaderboard rank & top builders",
+            f"- `/rank` | `{prefix}rank` - View your leaderboard rank & XP\n"
+            f"- `/leaderboard` | `{prefix}leaderboard` - View top builders leaderboard",
         ),
         (
-            "Bot Guide - Messages, DM & Utility",
-            f"- `/nickname` | `{prefix}nickname <name>` - Set or clear nickname (used in embeds & certificates)\n"
-            f"- `/mute` | `{prefix}mute` - Mute all bot notifications & certificates\n"
-            f"- `/unmute` | `{prefix}unmute` - Unmute notifications\n"
-            f"- `/dm` | `{prefix}dm on` / `dm off` - Wire updates to DM or server\n"
-            f"- `/settings` | `{prefix}settings` - View message settings\n"
-            f"- `/ping` | `/invite` | `/help` - Bot status, invite link, and guide",
+            "Bot Guide - Notifications, Nickname & Utility",
+            f"- `/nickname` | `{prefix}nickname <name|clear>` | `{prefix}set nickname <name>` - Set or clear nickname\n"
+            f"- `/mute` | `{prefix}mute` - Mute post updates, rank-ups & Wall of Monarch certificates\n"
+            f"- `/unmute` | `{prefix}unmute` - Unmute bot notifications\n"
+            f"- `/dm` | `{prefix}dm on` / `{prefix}dm off` - Wire updates to DM or server channel\n"
+            f"- `/settings` | `{prefix}settings` - View nickname, mute & DM settings\n"
+            f"- `/ping` | `{prefix}ping` - Bot responsiveness & latency\n"
+            f"- `/invite` | `{prefix}invite` - Get bot invite link\n"
+            f"- `/help` | `{prefix}help` | {tag} `help` - Open this paginated bot guide",
         ),
         (
             "Bot Guide - Server & Admin Setup",
-            f"- `/setup_roles` | `{prefix}setuproles` - Create Monarch & rank roles\n"
-            f"- `/role_options` | `{prefix}roleoptions <enable|disable|mode|stack|sync>` - Configure rank role options\n"
+            f"- `/setup_roles` | `{prefix}setuproles` - Create Monarch & colored rank roles\n"
+            f"- `/role_options` | `{prefix}roleoptions <enable|disable|mode|stack|sync>` - Configure rank roles (alias `{prefix}roles`)\n"
             f"- `/set_rank_role` | `{prefix}setrankrole <tier> [@role] [#HEX] [threshold]` - Customize rank tiers\n"
-            f"- `/set_prefix` | `{prefix}setprefix <prefix>` - Change command prefix\n"
-            f"- `/wom` | `{prefix}wom <#channel|id>` - Set Wall of Monarch ranking channel\n"
+            f"- `/wom` | `{prefix}wom <#channel|id|status|clear>` - Set Wall of Monarch ranking & join channel\n"
             f"- `/buildclub` | `{prefix}buildclub <links|link|unlink>` - Manage Build Club ID links\n"
-            f"- `/set_channel` | `/clear_channel` | `/set_role` | `/set_verified_emoji` | `/server_settings`",
+            f"- `/set_prefix` | `{prefix}setprefix <prefix>` - Change server command prefix\n"
+            f"- `/set_channel` | `{prefix}setchannel [#channel]` - Lock bot commands to one channel\n"
+            f"- `/clear_channel` | `{prefix}clearchannel` - Allow bot commands in all channels\n"
+            f"- `/set_role` | `{prefix}setrole [@role|monarch]` - Set custom verifier role or reset to Monarch\n"
+            f"- `/set_verified_emoji` | `{prefix}setemoji [emoji|clear]` - Set verification tick emoji\n"
+            f"- `/server_settings` | `{prefix}serversettings` - View server channel, role, WOM & prefix config",
         ),
     ]
     total = len(sections)

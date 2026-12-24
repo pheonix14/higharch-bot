@@ -184,3 +184,63 @@ def test_slash_commands_include_new_commands():
     registered = {cmd.name for cmd in tree.get_commands()}
     expected = {"portfolio", "roles", "setup_roles", "role_options", "set_rank_role", "set_prefix"}
     assert expected.issubset(registered)
+
+
+def test_help_pages_cover_all_slash_and_prefix_commands():
+    intents = discord.Intents.default()
+    client = discord.Client(intents=intents)
+    tree = slash.setup_slash_commands(client)
+    registered_slash = {cmd.name for cmd in tree.get_commands()}
+
+    pages = commands.build_help_pages(tag="@Higharch", prefix="?")
+    assert len(pages) == 5
+    combined = "\n".join(page.description or "" for page in pages)
+
+    missing_slash = sorted(name for name in registered_slash if f"/{name}" not in combined)
+    assert not missing_slash, f"Missing slash commands in help pages: {missing_slash}"
+
+    expected_prefix = (
+        "?register",
+        "?profile",
+        "?p",
+        "?status",
+        "?progress",
+        "?pr",
+        "?profile card",
+        "?pc",
+        "?pcc",
+        "?posts",
+        "?projects",
+        "?portfolio",
+        "?buildclubid",
+        "?bcid",
+        "?roles",
+        "?rank",
+        "?leaderboard",
+        "?nickname",
+        "?set nickname",
+        "?mute",
+        "?unmute",
+        "?dm on",
+        "?dm off",
+        "?settings",
+        "?ping",
+        "?invite",
+        "?help",
+        "?setuproles",
+        "?roleoptions",
+        "?setrankrole",
+        "?wom",
+        "?buildclub",
+        "?setprefix",
+        "?setchannel",
+        "?clearchannel",
+        "?setrole",
+        "?setemoji",
+        "?serversettings",
+    )
+    missing_prefix = [item for item in expected_prefix if item not in combined]
+    assert not missing_prefix, f"Missing prefix commands in help pages: {missing_prefix}"
+    for idx, page in enumerate(pages, start=1):
+        assert len(page.description or "") <= 2000
+        assert page.footer.text == f"Page {idx} / {len(pages)}"
