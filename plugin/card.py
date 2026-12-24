@@ -1,6 +1,7 @@
 """Multi-font profile card renderer and interactive customization views."""
 
 import io
+import math
 import re
 from pathlib import Path
 
@@ -21,6 +22,24 @@ CARD_HEIGHT = 560
 CARD_BACKGROUNDS = {
     "halftone": ("Halftone Dots", "bg_halftone.jpg"),
     "ink": ("Ink Wash", "bg_ink.jpg"),
+    "aurora": ("Aurora Drift", "bg_aurora.jpg"),
+    "ember": ("Ember Horizon", "bg_ember.jpg"),
+    "verdant": ("Verdant Canopy", "bg_verdant.jpg"),
+    "starlight": ("Starlight Map", "bg_starlight.jpg"),
+}
+
+BACKGROUND_PALETTES = {
+    "aurora": ("#071719", "#68B7A8"),
+    "ember": ("#24100D", "#E08A50"),
+    "verdant": ("#071B16", "#90B68C"),
+    "starlight": ("#11172C", "#93A3DC"),
+}
+
+BACKGROUND_FALLBACKS = {
+    "aurora": "bg_ink.jpg",
+    "ember": "bg_halftone.jpg",
+    "verdant": "bg_ink.jpg",
+    "starlight": "bg_halftone.jpg",
 }
 
 COLOR_PRESETS = {
@@ -29,6 +48,18 @@ COLOR_PRESETS = {
     "crimson": "#7A0C2E",
     "emerald": "#065F46",
     "dark": "#1E1E2E",
+}
+
+CARD_FRAMES = {
+    "copper": ("Copperline", "#B8734A"),
+    "jade": ("Jadework", "#4F9A78"),
+    "amethyst": ("Amethyst", "#8A72B8"),
+}
+
+CARD_STICKERS = {
+    "starburst": ("Starburst", "#FFD166", "star"),
+    "sprout": ("Fresh Start", "#6BCB8B", "leaf"),
+    "comet": ("Comet Trail", "#8BD3FF", "comet"),
 }
 
 HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
@@ -88,10 +119,22 @@ def _hex_to_rgb(hex_color: str, fallback: tuple[int, int, int] = (54, 0, 135)) -
 
 def resolve_bg(raw: str | None) -> str | None:
     token = (raw or "").strip().lower()
-    if token in ("1", "bg1", "halftone", "dots"):
-        return "halftone"
-    if token in ("2", "bg2", "ink", "wash", "brush"):
-        return "ink"
+    aliases = {
+        "1": "halftone",
+        "bg1": "halftone",
+        "dots": "halftone",
+        "2": "ink",
+        "bg2": "ink",
+        "wash": "ink",
+        "brush": "ink",
+        "3": "aurora",
+        "4": "ember",
+        "5": "verdant",
+        "6": "starlight",
+    }
+    token = aliases.get(token, token)
+    if token in CARD_BACKGROUNDS:
+        return token
     return None
 
 
@@ -108,11 +151,21 @@ def resolve_color(raw: str | None) -> str | None:
 def _load_background(bg_key: str) -> Image.Image:
     _, filename = CARD_BACKGROUNDS.get(bg_key, CARD_BACKGROUNDS["ink"])
     bg_path = ASSETS_DIR / filename
+    use_theme_palette = False
+    if not bg_path.exists() and bg_key in BACKGROUND_PALETTES:
+        bg_path = ASSETS_DIR / BACKGROUND_FALLBACKS[bg_key]
+        use_theme_palette = True
     if bg_path.exists():
         with Image.open(bg_path) as img:
-            rotated = img.convert("RGBA").rotate(90, expand=True)
+            palette = BACKGROUND_PALETTES.get(bg_key)
+            source = (
+                ImageOps.colorize(img.convert("L"), black=palette[0], white=palette[1])
+                if palette and use_theme_palette
+                else img.convert("RGBA")
+            )
+            rotated = source.convert("RGBA").rotate(90, expand=True)
             return ImageOps.fit(rotated, (CARD_WIDTH, CARD_HEIGHT), method=Image.Resampling.LANCZOS)
-    return Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (235, 235, 235, 255))
+    return Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (20, 28, 37, 255))
 
 
 async def _fetch_avatar_bytes(discord_user) -> bytes | None:
@@ -276,36 +329,35 @@ def _draw_header(
     accent_light: tuple[int, int, int, int],
 ) -> None:
     display_name = db.get_display_name(user_record) if db and hasattr(db, "get_display_name") else user_record["name"]
-    pfp_img = _make_circular_avatar(avatar_bytes, size=156, initial=display_name[:1] or "U", accent_rgb=pill_rgb)
-    canvas.paste(pfp_img, (48, 34), pfp_img)
-
-    pill_box = (238, 52, 952, 166)
-    _draw_gradient_pill(canvas, pill_box, pill_rgb)
-
     draw = ImageDraw.Draw(canvas)
-    pill_cx = (pill_box[0] + pill_box[2]) // 2
-    name_font = _fit_text(draw, display_name, "display", max_size=46, min_size=22, max_width=(pill_box[2] - pill_box[0]) - 64)
-    draw.text((pill_cx, 96), display_name, fill=(255, 255, 255, 255), font=name_font, anchor="mm")
-
-    level = (user_record.get("xp", 0) // 50) + 1
-    sub_font = _load_font("italic", 19)
-    draw.text((pill_cx, 138), f"Level {level}  |  Higharch Member", fill=accent_light, font=sub_font, anchor="mm")
+    draw.rounded_rectangle((42, 34, 958, 158), radius=18, fill=(17, 24, 32, 228), outline=(255, 255, 255, 50), width=1)
+    draw.rounded_rectangle((42, 34, 49, 158), radius=3, fill=(*pill_rgb, 255))
+    pfp_img = _make_circular_avatar(avatar_bytes, size=104, initial=display_name[:1] or "U", accent_rgb=pill_rgb)
+    canvas.paste(pfp_img, (60, 44), pfp_img)
+    draw = ImageDraw.Draw(canvas)
+    eyebrow_font = _load_font("label", 14)
+    name_font = _fit_text(draw, display_name, "display", max_size=38, min_size=22, max_width=570)
+    level = (int(user_record.get("xp", 0)) // 50) + 1
+    draw.text((185, 62), "HIGHARCH BUILDER PORTFOLIO", fill=(175, 190, 204, 255), font=eyebrow_font)
+    draw.text((184, 101), display_name, fill=(247, 249, 251, 255), font=name_font, anchor="lm")
+    title = str(user_record.get("card_title") or "Community builder").strip()
+    subtitle_font = _load_font("label", 16)
+    subtitle = _truncate_to_width(draw, f"{title}  /  Level {level}", subtitle_font, 570)
+    draw.text((185, 135), subtitle, fill=(199, 209, 218, 255), font=subtitle_font, anchor="lm")
+    draw.rounded_rectangle((805, 67, 925, 105), radius=10, fill=(27, 39, 48, 255), outline=(110, 143, 129, 180), width=1)
+    draw.ellipse((820, 81, 830, 91), fill=(121, 190, 147, 255))
+    draw.text((840, 86), "ACTIVE", fill=(225, 236, 229, 255), font=_load_font("label", 13), anchor="lm")
 
 
 def _draw_unique_id(canvas: Image.Image, unique_id: str, code_rgb: tuple[int, int, int]) -> None:
+    accent_rgb = tuple(max(76, channel) for channel in code_rgb)
     draw = ImageDraw.Draw(canvas)
-    code_font = _load_font("code", 84)
-    luminance = (0.299 * code_rgb[0]) + (0.587 * code_rgb[1]) + (0.114 * code_rgb[2])
-    stroke_rgb = (248, 248, 248, 225) if luminance < 128 else (18, 18, 18, 225)
-    draw.text(
-        (CARD_WIDTH // 2, 252),
-        unique_id,
-        fill=(*code_rgb, 255),
-        font=code_font,
-        anchor="mm",
-        stroke_width=4,
-        stroke_fill=stroke_rgb,
-    )
+    draw.rounded_rectangle((48, 180, 952, 265), radius=14, fill=(17, 24, 32, 235), outline=(255, 255, 255, 52), width=1)
+    draw.rounded_rectangle((48, 180, 952, 184), radius=2, fill=(*accent_rgb, 255))
+    label_font = _load_font("label", 13)
+    code_font = _fit_text(draw, unique_id, "code", max_size=31, min_size=19, max_width=850)
+    draw.text((74, 207), "POGO BUILD CLUB ID", fill=(165, 182, 194, 255), font=label_font)
+    draw.text((74, 239), unique_id, fill=(248, 249, 250, 255), font=code_font, anchor="lm")
 
 
 def _draw_metrics_row(
@@ -316,24 +368,24 @@ def _draw_metrics_row(
 ) -> None:
     rank, total = db.get_rank(user_record["discord_id"]) if db else (1, 1)
     metrics = [
-        ("RANK", f"#{rank} / {total}"),
+        ("GLOBAL RANK", f"#{rank} / {total}"),
         ("EXPERIENCE", f"{user_record.get('xp', 0)} XP"),
-        ("TRACKED POSTS", str(user_record.get("posts_count", 0))),
+        ("ARCHGEMS", f"{int(user_record.get('shop_tokens', 0)):,} AG"),
+        ("BUILDS TRACKED", str(user_record.get("posts_count", 0))),
     ]
-    label_font = _load_font("label", 15)
-    metric_val_font = _load_font("display", 30)
-
-    gap = 18
-    box_w = (904 - gap * 2) // 3
-    y_top, y_bot = 326, 412
-    for idx, (lbl, val) in enumerate(metrics):
+    label_font = _load_font("label", 14)
+    gap = 16
+    box_w = (904 - gap * 3) // 4
+    y_top, y_bot = 286, 390
+    for idx, (label, value) in enumerate(metrics):
         bx0 = 48 + idx * (box_w + gap)
         bx1 = bx0 + box_w
-        _draw_glass_panel(canvas, (bx0, y_top, bx1, y_bot), radius=18, tint_rgb=pill_rgb, alpha=215)
         draw = ImageDraw.Draw(canvas)
+        draw.rounded_rectangle((bx0, y_top, bx1, y_bot), radius=13, fill=(20, 28, 37, 231), outline=(255, 255, 255, 44), width=1)
         cx = (bx0 + bx1) // 2
-        draw.text((cx, y_top + 22), lbl, fill=accent_light, font=label_font, anchor="mm")
-        draw.text((cx, y_top + 56), val, fill=(255, 255, 255, 255), font=metric_val_font, anchor="mm")
+        draw.text((cx, y_top + 29), label, fill=(171, 186, 196, 255), font=label_font, anchor="mm")
+        value_font = _fit_text(draw, value, "display", max_size=27, min_size=19, max_width=box_w - 30)
+        draw.text((cx, y_top + 72), value, fill=(247, 249, 251, 255), font=value_font, anchor="mm")
 
 
 def _draw_info_bar(
@@ -342,32 +394,97 @@ def _draw_info_bar(
     pill_rgb: tuple[int, int, int],
     accent_light: tuple[int, int, int, int],
 ) -> None:
-    info_box = (48, 428, 952, 522)
-    _draw_glass_panel(canvas, info_box, radius=20, tint_rgb=pill_rgb, alpha=220)
+    info_box = (48, 408, 952, 526)
     draw = ImageDraw.Draw(canvas)
-
-    nick_val = (user_record.get("nickname") or "").strip()
-    delivery = f"{'DM' if user_record.get('dm_mode') else 'Server'} ({'Muted' if user_record.get('updates_muted') else 'Active'})"
-    identity_item = ("NICKNAME", nick_val) if _is_set(nick_val) else ("NAME", user_record.get("name"))
-    candidates = [
-        identity_item,
-        ("COLLEGE", user_record.get("college")),
-        ("COURSE", user_record.get("course")),
-        ("DELIVERY", delivery),
+    draw.rounded_rectangle(info_box, radius=13, fill=(17, 24, 32, 235), outline=(255, 255, 255, 45), width=1)
+    created_at = str(user_record.get("created_at") or "")[:10] or "Active member"
+    details = [
+        ("COLLEGE", user_record.get("college") or "Not added"),
+        ("COURSE", user_record.get("course") or "Not added"),
+        ("MEMBER SINCE", created_at),
     ]
-    info_items = [(lbl, str(val).strip()) for lbl, val in candidates if _is_set(val)]
-
-    col_w = (info_box[2] - info_box[0]) // max(1, len(info_items))
-    label_font = _load_font("label", 15)
-    val_font = _load_font("value", 20)
-    for idx, (lbl, val) in enumerate(info_items):
+    col_w = (info_box[2] - info_box[0]) // 4
+    label_font = _load_font("label", 13)
+    value_font = _load_font("value", 17)
+    for idx, (label, value) in enumerate(details):
         col_x0 = info_box[0] + idx * col_w
-        cx = col_x0 + col_w // 2
-        if idx > 0:
+        center_x = col_x0 + col_w // 2
+        if idx:
             draw.line([(col_x0, info_box[1] + 18), (col_x0, info_box[3] - 18)], fill=(255, 255, 255, 45), width=1)
-        draw.text((cx, info_box[1] + 26), lbl, fill=accent_light, font=label_font, anchor="mm")
-        fitted_val = _truncate_to_width(draw, val, val_font, col_w - 20)
-        draw.text((cx, info_box[1] + 62), fitted_val, fill=(255, 255, 255, 255), font=val_font, anchor="mm")
+        draw.text((center_x, info_box[1] + 31), label, fill=(174, 192, 202, 255), font=label_font, anchor="mm")
+        fitted = _truncate_to_width(draw, str(value), value_font, col_w - 20)
+        draw.text((center_x, info_box[1] + 75), fitted, fill=(247, 249, 251, 255), font=value_font, anchor="mm")
+
+    sticker_col_x0 = info_box[0] + 3 * col_w
+    sticker_center_x = sticker_col_x0 + col_w // 2
+    draw.line(
+        [(sticker_col_x0, info_box[1] + 18), (sticker_col_x0, info_box[3] - 18)],
+        fill=(255, 255, 255, 45),
+        width=1,
+    )
+    draw.text((sticker_center_x, info_box[1] + 27), "PROFILE STICKER", fill=(174, 192, 202, 255), font=label_font, anchor="mm")
+    sticker_key = str(user_record.get("card_sticker") or "")
+    sticker = CARD_STICKERS.get(sticker_key)
+    if sticker:
+        _draw_card_sticker(canvas, sticker_key, sticker_center_x, info_box[1] + 67, size=38)
+        draw.text((sticker_center_x, info_box[1] + 101), sticker[0], fill=(247, 249, 251, 255), font=_load_font("label", 11), anchor="mm")
+    else:
+        draw.text((sticker_center_x, info_box[1] + 75), "None equipped", fill=(199, 209, 218, 255), font=_load_font("label", 14), anchor="mm")
+
+
+def _draw_card_sticker(canvas: Image.Image, sticker_key: str, center_x: int, center_y: int, size: int = 40) -> None:
+    sticker = CARD_STICKERS.get(sticker_key)
+    if sticker is None:
+        return
+    _, color_hex, shape = sticker
+    accent = _hex_to_rgb(color_hex)
+    radius = size // 2
+    draw = ImageDraw.Draw(canvas)
+    draw.ellipse(
+        (center_x - radius - 2, center_y - radius - 2, center_x + radius + 2, center_y + radius + 2),
+        fill=(246, 249, 250, 255),
+        outline=(*accent, 255),
+        width=2,
+    )
+    draw.ellipse(
+        (center_x - radius + 3, center_y - radius + 3, center_x + radius - 3, center_y + radius - 3),
+        fill=(20, 28, 37, 255),
+    )
+    if shape == "star":
+        points = []
+        for index in range(10):
+            angle = -math.pi / 2 + index * math.pi / 5
+            point_radius = radius - 8 if index % 2 == 0 else radius * 0.35
+            points.append((center_x + math.cos(angle) * point_radius, center_y + math.sin(angle) * point_radius))
+        draw.polygon(points, fill=(*accent, 255))
+    elif shape == "leaf":
+        draw.line((center_x - 8, center_y + 9, center_x + 7, center_y - 9), fill=(*accent, 255), width=3)
+        draw.ellipse((center_x - 12, center_y - 8, center_x + 1, center_y + 2), fill=(*accent, 255))
+        draw.ellipse((center_x, center_y - 4, center_x + 12, center_y + 8), fill=(*accent, 255))
+    elif shape == "comet":
+        draw.line((center_x - 12, center_y + 9, center_x + 2, center_y - 5), fill=(*accent, 255), width=4)
+        draw.ellipse((center_x - 1, center_y - 12, center_x + 10, center_y - 1), fill=(246, 249, 250, 255))
+        draw.ellipse((center_x + 5, center_y - 12, center_x + 8, center_y - 9), fill=(*accent, 255))
+
+
+def _draw_card_frame(canvas: Image.Image, frame_key: str) -> None:
+    frame = CARD_FRAMES.get(frame_key)
+    if frame is None:
+        return
+    frame_rgb = _hex_to_rgb(frame[1])
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle(
+        (12, 12, CARD_WIDTH - 13, CARD_HEIGHT - 13),
+        radius=21,
+        outline=(*frame_rgb, 220),
+        width=5,
+    )
+    draw.rounded_rectangle(
+        (23, 23, CARD_WIDTH - 24, CARD_HEIGHT - 24),
+        radius=17,
+        outline=(*frame_rgb, 95),
+        width=1,
+    )
 
 
 def _compose_profile_card_sync(avatar_bytes: bytes | None, user_record: dict) -> io.BytesIO:
@@ -379,13 +496,13 @@ def _compose_profile_card_sync(avatar_bytes: bytes | None, user_record: dict) ->
         min(255, int(pill_rgb[2] * 0.55) + 140),
         255,
     )
-
     canvas = _load_background(user_record.get("card_bg") or "ink")
+    canvas.alpha_composite(Image.new("RGBA", canvas.size, (9, 14, 21, 142)))
     _draw_header(canvas, avatar_bytes, user_record, pill_rgb, accent_light)
     _draw_unique_id(canvas, user_record["unique_id"], code_rgb)
     _draw_metrics_row(canvas, user_record, pill_rgb, accent_light)
     _draw_info_bar(canvas, user_record, pill_rgb, accent_light)
-
+    _draw_card_frame(canvas, user_record.get("card_frame", "none"))
     out = io.BytesIO()
     canvas.convert("RGB").save(out, format="PNG")
     out.seek(0)
@@ -398,6 +515,122 @@ async def render_profile_card(discord_user, user_record: dict) -> io.BytesIO:
     if taskq is not None and hasattr(taskq, "run_cpu"):
         return await taskq.run_cpu(_compose_profile_card_sync, avatar_bytes, user_record)
     return _compose_profile_card_sync(avatar_bytes, user_record)
+
+
+def _compose_progress_card_sync(
+    user_record: dict,
+    project_count: int,
+    tiers: list[dict],
+    guild_name: str,
+    verified_only: bool,
+) -> io.BytesIO:
+    width, height = 1200, 680
+    canvas = _load_background(user_record.get("card_bg") or "ink").resize(
+        (width, height), Image.Resampling.LANCZOS
+    )
+    canvas.alpha_composite(Image.new("RGBA", canvas.size, (8, 14, 21, 166)))
+    draw = ImageDraw.Draw(canvas)
+    accent = _hex_to_rgb(user_record.get("card_color") or "#360087")
+    draw.rounded_rectangle((28, 26, width - 28, 154), radius=20, fill=(16, 24, 32, 235), outline=(255, 255, 255, 45), width=1)
+    draw.rounded_rectangle((28, 26, 36, 154), radius=4, fill=(*accent, 255))
+    display_name = db.get_display_name(user_record) if db is not None else user_record.get("name", "Builder")
+    draw.text((62, 57), "BUILDER GOALS", fill=(174, 192, 202, 255), font=_load_font("label", 14))
+    name_font = _fit_text(draw, display_name, "display", 36, 22, 620)
+    draw.text((60, 105), display_name, fill=(247, 249, 251, 255), font=name_font, anchor="lm")
+    level = int(user_record.get("xp", 0)) // 50 + 1
+    scope = f"{guild_name} · " if guild_name else "All tracked projects · "
+    scope += "verified only" if verified_only else "all tracked"
+    draw.text((width - 62, 61), f"Level {level}  |  {project_count} projects", fill=(230, 236, 240, 255), font=_load_font("value", 18), anchor="ra")
+    scope_font = _fit_text(draw, scope, "label", 15, 12, 570)
+    draw.text((width - 62, 101), scope, fill=(174, 192, 202, 255), font=scope_font, anchor="ra")
+
+    ordered_tiers = sorted(tiers, key=lambda tier: int(tier.get("threshold", 0)))[:3]
+    first_pending = next(
+        (index for index, tier in enumerate(ordered_tiers) if project_count < int(tier["threshold"])),
+        None,
+    )
+    box_width, gap = 350, 25
+    start_x, top, bottom = 47, 184, 505
+    for index, tier in enumerate(ordered_tiers):
+        x0 = start_x + index * (box_width + gap)
+        x1 = x0 + box_width
+        threshold = max(1, int(tier.get("threshold", 1)))
+        tier_color = _hex_to_rgb(tier.get("color_hex") or "#6D8290", (109, 130, 144))
+        achieved = project_count >= threshold
+        status = "ACHIEVED" if achieved else ("NEXT GOAL" if index == first_pending else "UPCOMING")
+        progress = min(1.0, max(0.0, project_count / threshold))
+        draw.rounded_rectangle(
+            (x0, top, x1, bottom),
+            radius=17,
+            fill=(16, 24, 32, 238),
+            outline=(*tier_color, 190 if achieved or index == first_pending else 75),
+            width=2,
+        )
+        draw.ellipse((x0 + 22, top + 24, x0 + 62, top + 64), fill=(*tier_color, 255))
+        draw.text((x0 + 42, top + 44), str(index + 1), fill=(14, 20, 27, 255), font=_load_font("value", 17), anchor="mm")
+        status_color = (122, 196, 151, 255) if achieved else ((*tier_color, 255) if index == first_pending else (174, 192, 202, 255))
+        draw.text((x1 - 20, top + 44), status, fill=status_color, font=_load_font("label", 12), anchor="rm")
+        role_name = str(tier.get("role_name") or "Builder Goal")
+        role_font = _fit_text(draw, role_name, "display", 25, 16, box_width - 40)
+        draw.text((x0 + 22, top + 107), role_name, fill=(247, 249, 251, 255), font=role_font, anchor="lm")
+        draw.text((x0 + 22, top + 151), f"Goal: {threshold} projects", fill=(174, 192, 202, 255), font=_load_font("label", 15))
+        bar_left, bar_right, bar_top, bar_bottom = x0 + 22, x1 - 22, top + 193, top + 207
+        draw.rounded_rectangle((bar_left, bar_top, bar_right, bar_bottom), radius=7, fill=(43, 55, 64, 255))
+        fill_right = bar_left + int((bar_right - bar_left) * progress)
+        if fill_right > bar_left:
+            draw.rounded_rectangle((bar_left, bar_top, fill_right, bar_bottom), radius=7, fill=(*tier_color, 255))
+        draw.text(
+            (x0 + 22, top + 245),
+            f"{min(project_count, threshold)} / {threshold} projects",
+            fill=(230, 236, 240, 255),
+            font=_load_font("value", 17),
+        )
+        if achieved:
+            detail = "Milestone complete"
+        else:
+            remaining = threshold - project_count
+            detail = f"{remaining} more project{'s' if remaining != 1 else ''} to reach this goal"
+        detail_font = _fit_text(draw, detail, "label", 15, 12, box_width - 44)
+        draw.text((x0 + 22, top + 282), detail, fill=(174, 192, 202, 255), font=detail_font)
+
+    if first_pending is None:
+        next_goal = "All 3 goals achieved"
+    else:
+        next_tier = ordered_tiers[first_pending]
+        remaining = max(0, int(next_tier["threshold"]) - project_count)
+        project_label = "project" if remaining == 1 else "projects"
+        next_goal = f"Next: {next_tier['role_name']} · {remaining} {project_label} to go"
+    draw.rounded_rectangle((47, 529, width - 47, 646), radius=16, fill=(16, 24, 32, 235), outline=(255, 255, 255, 45), width=1)
+    draw.text((72, 565), next_goal, fill=(247, 249, 251, 255), font=_load_font("value", 18), anchor="lm")
+    wallet = int(user_record.get("shop_tokens", 0))
+    draw.text((72, 608), f"{int(user_record.get('xp', 0)):,} XP  |  {wallet:,} AG", fill=(174, 192, 202, 255), font=_load_font("label", 15), anchor="lm")
+    frame = CARD_FRAMES.get(user_record.get("card_frame", "none"))
+    if frame:
+        draw.rounded_rectangle((12, 12, width - 13, height - 13), radius=22, outline=(*_hex_to_rgb(frame[1]), 220), width=5)
+
+    out = io.BytesIO()
+    canvas.convert("RGB").save(out, format="PNG")
+    out.seek(0)
+    return out
+
+
+async def render_progress_card(
+    user_record: dict,
+    project_count: int,
+    tiers: list[dict],
+    guild_name: str = "",
+    verified_only: bool = False,
+) -> io.BytesIO:
+    if taskq is not None and hasattr(taskq, "run_cpu"):
+        return await taskq.run_cpu(
+            _compose_progress_card_sync,
+            user_record,
+            project_count,
+            tiers,
+            guild_name,
+            verified_only,
+        )
+    return _compose_progress_card_sync(user_record, project_count, tiers, guild_name, verified_only)
 
 
 class PCCColorModal(discord.ui.Modal, title="Customize Card Colors"):
@@ -448,7 +681,10 @@ class PCCColorModal(discord.ui.Modal, title="Customize Card Colors"):
         msg = f"Updated card pill color to `{pill_hex}`."
         if code_hex:
             msg += f" ID text color set to `{code_hex}`."
-        await interaction.response.send_message(msg, ephemeral=True)
+        updated = db.get_user(self.target_user_id)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        image = await render_profile_card(interaction.user, updated)
+        await interaction.followup.send(msg, file=discord.File(image, filename="profile_card.png"), ephemeral=True)
 
 
 class PCCView(discord.ui.View):
@@ -465,19 +701,24 @@ class PCCView(discord.ui.View):
             return False
         return True
 
-    @discord.ui.button(label="Bg 1: Halftone", style=discord.ButtonStyle.secondary)
-    async def pick_halftone(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+    @discord.ui.select(
+        placeholder="Choose a profile card background...",
+        options=[discord.SelectOption(label=name, value=key) for key, (name, _filename) in CARD_BACKGROUNDS.items()],
+        row=0,
+    )
+    async def select_background(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
         if not await self._guard(interaction):
             return
-        db.set_card_prefs(str(self.target_user_id), bg="halftone")
-        await interaction.response.send_message("Profile card background set to **Halftone Dots**.", ephemeral=True)
-
-    @discord.ui.button(label="Bg 2: Ink Wash", style=discord.ButtonStyle.secondary)
-    async def pick_ink(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not await self._guard(interaction):
-            return
-        db.set_card_prefs(str(self.target_user_id), bg="ink")
-        await interaction.response.send_message("Profile card background set to **Ink Wash**.", ephemeral=True)
+        bg_key = select.values[0]
+        db.set_card_prefs(str(self.target_user_id), bg=bg_key)
+        user = db.get_user(str(self.target_user_id))
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        buf = await render_profile_card(interaction.user, user)
+        await interaction.followup.send(
+            content=f"Background set to **{CARD_BACKGROUNDS[bg_key][0]}**. Here’s the updated card.",
+            file=discord.File(buf, filename="profile_card.png"),
+            ephemeral=True,
+        )
 
     @discord.ui.button(label="Custom Colors", style=discord.ButtonStyle.primary)
     async def custom_colors(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -496,8 +737,9 @@ class PCCView(discord.ui.View):
         await interaction.response.defer(ephemeral=True)
         buf = await render_profile_card(interaction.user, user)
         bg_name = CARD_BACKGROUNDS.get(user.get("card_bg", "ink"), ("Ink Wash", ""))[0]
+        sticker_name = CARD_STICKERS.get(user.get("card_sticker", ""), ("None", "", ""))[0]
         await interaction.followup.send(
-            content=f"Preview (`{bg_name}` | `{user.get('card_color', '#360087')}`)",
+            content=f"Preview (`{bg_name}` | `{user.get('card_color', '#360087')}` | sticker: `{sticker_name}`)",
             file=discord.File(buf, filename="profile_card.png"),
             ephemeral=True,
         )
@@ -511,14 +753,19 @@ class PCCView(discord.ui.View):
             discord.SelectOption(label="Emerald Green", value="emerald"),
             discord.SelectOption(label="Charcoal Dark", value="dark"),
         ],
+        row=1,
     )
     async def select_color(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
         if not await self._guard(interaction):
             return
         hex_val = COLOR_PRESETS[select.values[0]]
         db.set_card_prefs(str(self.target_user_id), color=hex_val)
-        await interaction.response.send_message(
+        user = db.get_user(str(self.target_user_id))
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        image = await render_profile_card(interaction.user, user)
+        await interaction.followup.send(
             f"Profile card pill color set to **{select.values[0]}** (`{hex_val}`).",
+            file=discord.File(image, filename="profile_card.png"),
             ephemeral=True,
         )
 
@@ -538,8 +785,11 @@ def apply_pcc_args(discord_id: str | int, args_text: str) -> tuple[str | None, s
         if maybe_color:
             new_color = maybe_color
             continue
+        valid_backgrounds = ", ".join(
+            f"`{index}` {key}" for index, key in enumerate(CARD_BACKGROUNDS, start=1)
+        )
         return (
-            f"Unknown option `{tok}`. Valid backgrounds: `1`/`halftone`, `2`/`ink`. "
+            f"Unknown option `{tok}`. Valid backgrounds: {valid_backgrounds}. "
             f"Valid colors: `purple`, `blue`, `crimson`, `emerald`, `dark`, or `#RRGGBB`."
         ), ""
 
@@ -573,12 +823,21 @@ async def handle_pcc(message, args_text: str = "", bot_mention: str = "@bot") ->
         return
 
     bg_label = CARD_BACKGROUNDS.get(user.get("card_bg", "ink"), ("Ink Wash", ""))[0]
+    bg_options = ", ".join(
+        f"{index} {name}" for index, (name, _filename) in enumerate(CARD_BACKGROUNDS.values(), start=1)
+    )
+    sticker_name = CARD_STICKERS.get(user.get("card_sticker", ""), ("None", "", ""))[0]
     await message.reply(
         f"**Profile Card Customizer (`pcc`)**\n"
-        f"- **Current Background:** {bg_label} (`1` = Halftone Dots, `2` = Ink Wash)\n"
+        f"- **Current Background:** {bg_label}\n"
         f"- **Current Pill Color:** `{user.get('card_color', '#360087')}`\n"
-        f"- **ID Text Color:** `{user.get('card_code_color', '#111111')}`\n\n"
-        f"Use the buttons/menu below or run `{bot_mention} pcc <1|2> [color]`:",
+        f"- **ID Text Color:** `{user.get('card_code_color', '#111111')}`\n"
+        f"- **Frame:** {CARD_FRAMES.get(user.get('card_frame', 'none'), ('None', ''))[0]}\n"
+        f"- **Profile Title:** {user.get('card_title') or 'Community builder'}\n"
+        f"- **Sticker:** {sticker_name}\n\n"
+        f"Shop for frames, titles, and stickers with `{bot_mention} shop`.\n\n"
+        f"Backgrounds: {bg_options}. Stickers, frames, and profile titles are in `{bot_mention} shop`. "
+        f"Use the menus below or run `{bot_mention} pcc <background> [color]`:",
         view=PCCView(message.author.id),
     )
 

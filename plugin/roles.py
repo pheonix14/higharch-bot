@@ -8,9 +8,12 @@ import discord
 from _utils import optional_import
 
 db = optional_import("db")
+wom = optional_import("wom")
 
 MONARCH_ROLE_NAME = "Monarch"
 MONARCH_COLOR_HEX = "#F59E0B"
+# The three default rank rewards average 2,000 ArchGems per rank-up.
+RANK_ARCHGEMS_REWARDS = getattr(db, "RANK_ARCHGEMS_REWARDS", {"rising": 1000, "skilled": 2000, "elite": 3000})
 _HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
 
@@ -22,6 +25,7 @@ class RankSyncResult:
     current_tier: dict | None = None
     next_tier: dict | None = None
     project_count: int = 0
+    archgems_awarded: int = 0
     assigned_role: object | None = None
     warning: str | None = None
 
@@ -168,17 +172,17 @@ async def sync_member_rank(guild, member, user_record: dict | None = None, logge
     cfg = db.get_guild_settings(gid)
     project_count, current_tier, next_tier, tiers = get_user_rank_progress(uid, gid)
 
-    if not cfg.get("rank_roles_enabled", 1):
-        return RankSyncResult(
-            current_tier=current_tier,
-            next_tier=next_tier,
-            project_count=project_count,
-        )
-
     qualifying = [t for t in tiers if project_count >= int(t["threshold"])]
     if not qualifying:
         return RankSyncResult(
             current_tier=None,
+            next_tier=next_tier,
+            project_count=project_count,
+        )
+
+    if not cfg.get("rank_roles_enabled", 1):
+        return RankSyncResult(
+            current_tier=current_tier,
             next_tier=next_tier,
             project_count=project_count,
         )
@@ -227,20 +231,35 @@ async def sync_member_rank(guild, member, user_record: dict | None = None, logge
         )
 
     newly_awarded: list[dict] = []
+    archgems_awarded = 0
     for tier in qualifying:
-        if tier["rank_key"] in role_map and db.record_awarded_rank(gid, uid, tier["rank_key"], project_count):
+        if tier["rank_key"] not in role_map:
+            continue
+        reward = RANK_ARCHGEMS_REWARDS.get(tier["rank_key"], 2000)
+        if db.record_awarded_rank(
+            gid,
+            uid,
+            tier["rank_key"],
+            project_count,
+            archgems_reward=reward,
+        ):
             newly_awarded.append(tier)
+            archgems_awarded += reward
 
     assigned_role = role_map.get(current_tier["rank_key"]) if current_tier else None
     if logger and newly_awarded:
         label = ", ".join(t["role_name"] for t in newly_awarded)
-        logger.working(f"roles: awarded [{label}] to {uid} in guild {gid} ({project_count} projects)")
+        logger.working(
+            f"roles: awarded [{label}] to {uid} in guild {gid} "
+            f"({project_count} projects, +{archgems_awarded:,} AG)"
+        )
 
     return RankSyncResult(
         newly_awarded=newly_awarded,
         current_tier=current_tier,
         next_tier=next_tier,
         project_count=project_count,
+        archgems_awarded=archgems_awarded,
         assigned_role=assigned_role,
         warning=warnings[0] if warnings else None,
     )
@@ -263,6 +282,17 @@ async def sync_all_guild_ranks(guild, logger=None) -> tuple[int, list[str]]:
         if member is None:
             continue
         result = await sync_member_rank(guild, member, user_record=user, logger=logger)
+        if result.newly_awarded and wom is not None and hasattr(wom, "post_wom_rank_achievements"):
+            updated_user = db.get_user(str(member.id)) or user
+            await wom.post_wom_rank_achievements(
+                guild,
+                member,
+                updated_user,
+                result.newly_awarded,
+                result.project_count,
+                archgems_awarded=result.archgems_awarded,
+                logger=logger,
+            )
         synced += 1
         if result.warning and result.warning not in warnings:
             warnings.append(result.warning)

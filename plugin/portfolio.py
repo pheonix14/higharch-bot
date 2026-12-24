@@ -172,95 +172,133 @@ def build_portfolio_pdf(
     rank_label: str = "Builder",
     build_club_id: str | None = None,
 ) -> io.BytesIO:
-    """Render a formatted PDF document listing all projects built by the user."""
+    """Render a polished, paginated PDF of a builder's profile and projects."""
     if FPDF is None:
         raise RuntimeError("fpdf2 is not installed")
 
     display_name = _pdf_safe(_resolve_display_name(user_record)) or user_record["unique_id"]
     uid = _pdf_safe(user_record["unique_id"])
-    verified_count = sum(1 for p in posts if p.get("verified"))
+    verified_count = sum(1 for post in posts if post.get("verified"))
     self_built_count, guided_count = _build_counts(posts)
+    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-    pdf = FPDF()
-    pdf.set_auto_page_break(auto=True, margin=15)
+    class PortfolioPDF(FPDF):
+        def header(self) -> None:
+            self.set_fill_color(24, 35, 48)
+            self.rect(0, 0, 210, 18, style="F")
+            self.set_fill_color(53, 122, 119)
+            self.rect(0, 17, 210, 1.5, style="F")
+            self.set_xy(14, 5)
+            self.set_text_color(239, 244, 247)
+            self.set_font("Helvetica", style="B", size=9)
+            self.cell(120, 7, "HIGHARCH  /  BUILDER PORTFOLIO", new_x="RIGHT", new_y="TOP")
+            self.set_text_color(191, 207, 216)
+            self.set_font("Courier", size=8)
+            self.cell(0, 7, uid, align="R", new_x="LMARGIN", new_y="NEXT")
+            self.set_y(25)
+
+        def footer(self) -> None:
+            self.set_y(-12)
+            self.set_draw_color(218, 225, 230)
+            self.line(14, self.get_y(), 196, self.get_y())
+            self.set_y(-10)
+            self.set_text_color(122, 137, 148)
+            self.set_font("Helvetica", size=8)
+            self.cell(130, 6, f"Generated {generated_at}")
+            self.cell(0, 6, f"Page {self.page_no()}", align="R")
+
+    pdf = PortfolioPDF()
+    pdf.set_auto_page_break(auto=True, margin=18)
+    pdf.set_margins(14, 25, 14)
     pdf.add_page()
 
-    # Header banner
-    pdf.set_fill_color(19, 27, 46)
-    pdf.rect(0, 0, 210, 38, style="F")
-    pdf.set_xy(14, 9)
-    pdf.set_text_color(245, 158, 11)
-    pdf.set_font("Helvetica", style="B", size=18)
-    pdf.cell(0, 8, f"Portfolio - {display_name}", new_x="LMARGIN", new_y="NEXT")
-
-    pdf.set_x(14)
-    pdf.set_text_color(226, 232, 240)
+    pdf.set_text_color(25, 38, 51)
+    pdf.set_font("Helvetica", style="B", size=23)
+    pdf.multi_cell(0, 11, display_name, new_x="LMARGIN", new_y="NEXT")
+    pdf.set_text_color(91, 108, 121)
     pdf.set_font("Helvetica", size=10)
-    pdf.cell(
-        0,
-        6,
-        f"ID: {uid}   |   Rank: {_pdf_safe(rank_label)}   |   Projects: {len(posts)} ({verified_count} verified)   |   XP: {user_record.get('xp', 0)}",
-        new_x="LMARGIN",
-        new_y="NEXT",
-    )
-    pdf.set_x(14)
-    pdf.set_font("Helvetica", size=9)
-    pdf.cell(0, 5, f"Build types: {self_built_count} unique self-built | {guided_count} completed guided", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6, f"{_pdf_safe(rank_label)}  |  Pogo ID: {uid}", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(5)
 
-    meta_parts = []
+    # Three compact summary panels make the user's build record easy to scan.
+    metrics = [
+        ("ALL BUILDS", str(len(posts))),
+        ("UNIQUE SELF-BUILT", str(self_built_count)),
+        ("COMPLETED GUIDED", str(guided_count)),
+    ]
+    gap = 4
+    panel_w = (182 - gap * 2) / 3
+    y0 = pdf.get_y()
+    for idx, (label, value) in enumerate(metrics):
+        x0 = 14 + idx * (panel_w + gap)
+        pdf.set_fill_color(241, 245, 247)
+        pdf.set_draw_color(222, 230, 234)
+        pdf.rect(x0, y0, panel_w, 21, style="DF")
+        pdf.set_xy(x0 + 3, y0 + 3)
+        pdf.set_text_color(97, 116, 127)
+        pdf.set_font("Helvetica", style="B", size=7)
+        pdf.cell(panel_w - 6, 4, label)
+        pdf.set_xy(x0 + 3, y0 + 9)
+        pdf.set_text_color(33, 63, 75)
+        pdf.set_font("Helvetica", style="B", size=15)
+        pdf.cell(panel_w - 6, 9, value)
+    pdf.set_y(y0 + 27)
+
+    meta_parts = [f"Experience: {user_record.get('xp', 0)} XP", f"Monarch verified: {verified_count}"]
     if build_club_id:
         meta_parts.append(f"Build Club ID: {_pdf_safe(build_club_id)}")
     if _is_set(user_record.get("college")):
         meta_parts.append(f"College: {_pdf_safe(str(user_record['college']))}")
     if _is_set(user_record.get("course")):
         meta_parts.append(f"Course: {_pdf_safe(str(user_record['course']))}")
-    if meta_parts:
-        pdf.set_x(14)
-        pdf.cell(0, 5, "   |   ".join(meta_parts), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_text_color(73, 89, 101)
+    pdf.set_font("Helvetica", size=9)
+    pdf.multi_cell(0, 5, "  |  ".join(meta_parts), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(6)
 
-    pdf.set_y(45)
-    pdf.set_text_color(15, 23, 42)
-    pdf.set_font("Helvetica", style="B", size=13)
-    pdf.cell(0, 8, "Built Projects", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_draw_color(203, 213, 225)
-    pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+    pdf.set_text_color(25, 38, 51)
+    pdf.set_font("Helvetica", style="B", size=14)
+    pdf.cell(0, 8, "Project record", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_draw_color(53, 122, 119)
+    pdf.set_line_width(0.7)
+    pdf.line(14, pdf.get_y(), 196, pdf.get_y())
+    pdf.set_line_width(0.2)
     pdf.ln(4)
 
     for idx, post in enumerate(posts, start=1):
-        title = _pdf_safe(post.get("title") or "(Untitled)") or "(Untitled)"
-        status = "Monarch-Verified" if post.get("verified") else "Pending Verification"
-        kind = _project_kind(post)
-        date_str = _pdf_safe((post.get("created_at") or "")[:10] or "Unknown date")
-        att = int(post.get("attachments_count") or 0)
-        att_part = f" | Attachments: {att}" if att else ""
-        desc = _pdf_safe(post.get("content") or "") or "(No description)"
+        title = _pdf_safe((post.get("title") or "Untitled project").strip()) or "Untitled project"
+        status = "Monarch verified" if post.get("verified") else "Awaiting verification"
+        kind = _pdf_safe(_project_kind(post))
+        date_str = _pdf_safe((post.get("created_at") or "")[:10] or "Date not recorded")
+        attachments = int(post.get("attachments_count") or 0)
+        details = [kind, status, date_str]
+        if attachments:
+            details.append(f"{attachments} attachment(s)")
 
         pdf.set_font("Helvetica", style="B", size=11)
-        pdf.set_text_color(30, 41, 59)
-        pdf.multi_cell(0, 6, f"{idx}. {title}", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_text_color(31, 50, 62)
+        pdf.multi_cell(0, 6, f"{idx:02d}   {title}", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", style="B", size=8)
+        pdf.set_text_color(53, 122, 119)
+        pdf.multi_cell(0, 4.5, "  |  ".join(details), new_x="LMARGIN", new_y="NEXT")
 
-        pdf.set_font("Helvetica", style="I", size=9)
-        pdf.set_text_color(100, 116, 139)
-        pdf.cell(0, 5, f"{kind} | {status} | Date: {date_str}{att_part}", new_x="LMARGIN", new_y="NEXT")
-
-        pdf.set_font("Helvetica", size=10)
-        pdf.set_text_color(51, 65, 85)
-        pdf.multi_cell(0, 5, desc, new_x="LMARGIN", new_y="NEXT")
-        tech_stack = _pdf_safe(post.get("tech_stack") or "")
+        description = _pdf_safe((post.get("content") or "").strip()) or "No description provided."
+        pdf.set_text_color(67, 82, 94)
+        pdf.set_font("Helvetica", size=9.5)
+        pdf.multi_cell(0, 5, description, new_x="LMARGIN", new_y="NEXT")
+        tech_stack = _pdf_safe((post.get("tech_stack") or "").strip())
         if tech_stack:
-            pdf.set_font("Helvetica", style="I", size=9)
-            pdf.multi_cell(0, 5, f"Tech Stack: {tech_stack}", new_x="LMARGIN", new_y="NEXT")
+            pdf.set_text_color(85, 102, 114)
+            pdf.set_font("Helvetica", style="I", size=8.5)
+            pdf.multi_cell(0, 4.5, f"Tech stack: {tech_stack}", new_x="LMARGIN", new_y="NEXT")
         pdf.ln(3)
-
-    pdf.set_font("Helvetica", style="I", size=8)
-    pdf.set_text_color(148, 163, 184)
-    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    pdf.cell(0, 5, f"Generated by Higharch Bot on {generated_at}", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_draw_color(226, 232, 236)
+        pdf.line(14, pdf.get_y(), 196, pdf.get_y())
+        pdf.ln(4)
 
     buf = io.BytesIO(bytes(pdf.output()))
     buf.seek(0)
     return buf
-
 
 def build_portfolio_payload(
     target_id: str | int,

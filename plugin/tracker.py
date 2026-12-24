@@ -18,8 +18,6 @@ _LABEL_PATTERN = re.compile(
     r"(?:^|[\n,])\s*(id|uid|project\s+name|title|project|description|desc|tech[\s_-]*stack|tech)\s*(?:[:=-]\s*|\s+)",
     re.IGNORECASE,
 )
-MIN_DESCRIPTION_CHARS = 60  # Description must be at least 60 characters.
-
 PENDING_TICK = "\u2611\ufe0f"
 DEFAULT_VERIFIED_EMOJI = "\u2705"
 TRIGGER_TICKS = frozenset({PENDING_TICK, DEFAULT_VERIFIED_EMOJI, "\u2714\ufe0f", "\u2714"})
@@ -181,9 +179,23 @@ async def _send_rank_climb_notifications(
 ) -> None:
     if sync_result is None or not getattr(sync_result, "newly_awarded", None):
         return
-    if user_record and user_record.get("updates_muted"):
+    if db is not None:
+        user_record = db.get_user(str(author.id)) or user_record
+    if user_record is None:
         return
-    if certificate is None or user_record is None:
+
+    if wom is not None and hasattr(wom, "post_wom_rank_achievements"):
+        await wom.post_wom_rank_achievements(
+            guild,
+            author,
+            user_record,
+            sync_result.newly_awarded,
+            sync_result.project_count,
+            archgems_awarded=getattr(sync_result, "archgems_awarded", 0),
+            logger=logger,
+        )
+
+    if user_record.get("updates_muted") or certificate is None:
         return
 
     tier = sync_result.newly_awarded[-1]
@@ -193,6 +205,7 @@ async def _send_rank_climb_notifications(
         role=sync_result.assigned_role,
         project_count=sync_result.project_count,
         next_tier=sync_result.next_tier,
+        archgems_awarded=getattr(sync_result, "archgems_awarded", 0),
     )
     guild_name = getattr(guild, "name", "")
     verified_only = True
@@ -266,12 +279,6 @@ def _validate_submission(
     desc_text = (description or "").strip()
     if not desc_text:
         errors.append("Missing `description`.")
-    elif len(desc_text) < MIN_DESCRIPTION_CHARS:
-        missing_chars = MIN_DESCRIPTION_CHARS - len(desc_text)
-        errors.append(
-            f"`description` must be at least {MIN_DESCRIPTION_CHARS} characters "
-            f"(got {len(desc_text)}; add at least {missing_chars} more)."
-        )
     return user, errors
 
 
@@ -280,7 +287,7 @@ def _format_validation_error(errors: list[str]) -> str:
     return (
         f"**Submission failed because of unmet criteria:**\n"
         f"{reasons}\n\n"
-        f"**Required format** (description must be at least {MIN_DESCRIPTION_CHARS} characters; attachments optional):\n"
+        f"**Required format** (include a description; attachments optional):\n"
         f"```\n"
         f"id: BCL-AECWB-0154\n"
         f"project name: Your project name\n"
@@ -457,7 +464,8 @@ async def track_slash_post(
         await interaction.response.send_message("Storage plugin (`db.py`) is unavailable.", ephemeral=True)
         return False
 
-    await interaction.response.defer(ephemeral=True)
+    if hasattr(interaction.response, "defer"):
+        await interaction.response.defer(ephemeral=True)
 
     uid = unique_id.strip().upper() if unique_id else None
     if uid is None:

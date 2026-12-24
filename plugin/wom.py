@@ -73,19 +73,24 @@ def build_wom_surpass_embed(
     bonus_xp: int,
     surpassed_records: list[dict],
     ranked_rows: list[dict],
+    new_leader: bool = False,
 ) -> discord.Embed:
     """Build an embedded Wall of Monarch leaderboard update on rank surpass."""
     actor_name = _display_name(actor_record)
     overtaken_labels = ", ".join(f"**{_display_name(r)}**" for r in surpassed_records[:5])
     if len(surpassed_records) > 5:
         overtaken_labels += f" (+{len(surpassed_records) - 5} more)"
+    if new_leader:
+        movement = "claimed the top spot for the first time" if not surpassed_records else "climbed to #1"
+    else:
+        movement = f"surpassed {overtaken_labels}"
+    bonus_line = f" and earned **+{bonus_xp} Surpass XP**" if bonus_xp else ""
 
     embed = discord.Embed(
         title="The Wall of Monarch - Leaderboard Shift!",
         description=(
-            f"**{actor_name}** (`{actor_record['unique_id']}`) climbed from "
-            f"**#{old_rank}** to **#{final_rank}**, surpassing {overtaken_labels}, "
-            f"and earned **+{bonus_xp} Surpass XP**!"
+            f"**{actor_name}** (`{actor_record['unique_id']}`) {movement} "
+            f"after moving from **#{old_rank}** to **#{final_rank}**{bonus_line}!"
         ),
         color=discord.Color.gold(),
     )
@@ -131,6 +136,89 @@ def build_wom_join_embed(
     return embed
 
 
+def build_wom_rank_achievement_embed(
+    guild,
+    actor_record: dict,
+    tiers: list[dict],
+    first_goal_keys: set[str],
+    project_count: int,
+    archgems_awarded: int = 0,
+) -> discord.Embed:
+    display_name = _display_name(actor_record)
+    first_names = [tier["role_name"] for tier in tiers if tier["rank_key"] in first_goal_keys]
+    if first_names:
+        description = f"Congratulations, **{display_name}**! First in this server to reach **{', '.join(first_names)}**."
+    else:
+        description = f"Congratulations, **{display_name}**! A new builder milestone has been reached."
+
+    embed = discord.Embed(
+        title="The Wall of Monarch - Builder Milestone",
+        description=description,
+        color=discord.Color.gold(),
+    )
+    for tier in tiers:
+        first = tier["rank_key"] in first_goal_keys
+        label = "First in server" if first else "Goal achieved"
+        embed.add_field(
+            name=tier["role_name"],
+            value=f"{label} · {project_count} / {int(tier['threshold'])} projects",
+            inline=True,
+        )
+    if archgems_awarded:
+        embed.add_field(name="ArchGems Earned", value=f"+{archgems_awarded:,} AG", inline=True)
+    rows = db.get_all_ranked_users() if db is not None else []
+    rank = next((index for index, row in enumerate(rows, start=1) if row["discord_id"] == actor_record["discord_id"]), None)
+    if rank is not None:
+        embed.add_field(name="Current Rank", value=f"#{rank}", inline=True)
+    embed.set_footer(text=f"{getattr(guild, 'name', 'Higharch')} · The Wall of Monarch")
+    return embed
+
+
+async def post_wom_rank_achievements(
+    guild,
+    member,
+    user_record: dict,
+    tiers: list[dict],
+    project_count: int,
+    archgems_awarded: int = 0,
+    logger=None,
+) -> bool:
+    """Announce new rank goals in WOM and mark each guild's first achiever."""
+    if guild is None or db is None or not tiers:
+        return False
+    channel = await _resolve_wom_channel(guild)
+    if channel is None or not hasattr(channel, "send"):
+        return False
+
+    first_goal_keys = {
+        tier["rank_key"]
+        for tier in tiers
+        if db.claim_first_rank_achievement(
+            str(guild.id),
+            tier["rank_key"],
+            str(member.id),
+            project_count,
+        )
+    }
+    embed = build_wom_rank_achievement_embed(
+        guild,
+        user_record,
+        tiers,
+        first_goal_keys,
+        project_count,
+        archgems_awarded=archgems_awarded,
+    )
+    try:
+        await channel.send(embed=embed)
+        if logger:
+            logger.working(f"wom: posted rank milestone for {user_record['unique_id']} in channel {channel.id}")
+        return True
+    except discord.HTTPException as exc:
+        if logger:
+            logger.warn(f"wom: failed posting rank milestone in channel {channel.id}: {exc}")
+        return False
+
+
 async def evaluate_and_post_surpass(
     guild,
     actor_discord_id: str | int,
@@ -158,11 +246,12 @@ async def evaluate_and_post_surpass(
         and before_ranks.get(row["discord_id"], len(after_rows) + 1) < old_rank
         and idx > new_rank
     ]
-    if not surpassed_rows:
+    new_leader = new_rank == 1 and old_rank > 1
+    if not surpassed_rows and not new_leader:
         return None
 
     bonus_xp = len(surpassed_rows) * SURPASS_BONUS_PER_USER
-    actor_record = db.add_user_xp(actor_id, bonus_xp)
+    actor_record = db.add_user_xp(actor_id, bonus_xp) if bonus_xp else db.get_user(actor_id)
     if actor_record is None:
         return None
 
@@ -188,6 +277,7 @@ async def evaluate_and_post_surpass(
             bonus_xp=bonus_xp,
             surpassed_records=surpassed_rows,
             ranked_rows=final_rows,
+            new_leader=new_leader,
         )
         try:
             await channel.send(embed=embed)

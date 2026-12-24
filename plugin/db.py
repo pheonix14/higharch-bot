@@ -33,6 +33,10 @@ _USER_MIGRATIONS = {
     "card_bg": "TEXT NOT NULL DEFAULT 'ink'",
     "card_color": "TEXT NOT NULL DEFAULT '#360087'",
     "card_code_color": "TEXT NOT NULL DEFAULT '#111111'",
+    "card_frame": "TEXT NOT NULL DEFAULT 'none'",
+    "card_title": "TEXT NOT NULL DEFAULT ''",
+    "card_sticker": "TEXT NOT NULL DEFAULT ''",
+    "shop_tokens": "INTEGER NOT NULL DEFAULT 0",
 }
 
 _POST_MIGRATIONS = {
@@ -64,6 +68,8 @@ DEFAULT_RANK_TIERS = (
     ("skilled", "Skilled Builder", "#3B82F6", 20),
     ("elite", "Elite Builder", "#A855F7", 30),
 )
+RANK_ARCHGEMS_REWARDS = {"rising": 1000, "skilled": 2000, "elite": 3000}
+_AWARDED_RANK_MIGRATIONS = {"archgems_reward": "INTEGER NOT NULL DEFAULT 0"}
 
 _ALLOWED_GUILD_COLUMNS = frozenset({
     "bot_channel_id",
@@ -79,7 +85,7 @@ _ALLOWED_GUILD_COLUMNS = frozenset({
     "rank_channel_id",
     "disabled_command_channels",
 })
-_ALLOWED_CARD_COLUMNS = frozenset({"card_bg", "card_color", "card_code_color"})
+_ALLOWED_CARD_COLUMNS = frozenset({"card_bg", "card_color", "card_code_color", "card_sticker"})
 _ALLOWED_RANK_KEYS = frozenset({tier[0] for tier in DEFAULT_RANK_TIERS})
 
 
@@ -126,6 +132,9 @@ def init_db() -> None:
                 card_bg TEXT NOT NULL DEFAULT 'ink',
                 card_color TEXT NOT NULL DEFAULT '#360087',
                 card_code_color TEXT NOT NULL DEFAULT '#111111',
+                card_frame TEXT NOT NULL DEFAULT 'none',
+                card_title TEXT NOT NULL DEFAULT '',
+                card_sticker TEXT NOT NULL DEFAULT '',
                 xp INTEGER NOT NULL DEFAULT 0,
                 posts_count INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
@@ -133,7 +142,22 @@ def init_db() -> None:
             )
             """
         )
+        user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         _ensure_columns(conn, "users", _USER_MIGRATIONS)
+        if "shop_tokens" not in user_columns:
+            # Credit existing builders with the ArchGems their tracked projects already earned.
+            conn.execute("UPDATE users SET shop_tokens = posts_count * 10")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_shop_items (
+                discord_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                purchased_at TEXT NOT NULL,
+                PRIMARY KEY (discord_id, item_id)
+            )
+            """
+        )
 
         conn.execute(
             """
@@ -220,6 +244,18 @@ def init_db() -> None:
 
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS sticky_format_messages (
+                guild_id TEXT NOT NULL,
+                channel_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (guild_id, channel_id)
+            )
+            """
+        )
+
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS guild_rank_roles (
                 guild_id TEXT NOT NULL,
                 rank_key TEXT NOT NULL,
@@ -244,6 +280,45 @@ def init_db() -> None:
             )
             """
         )
+        _ensure_columns(conn, "user_awarded_ranks", _AWARDED_RANK_MIGRATIONS)
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS first_rank_achievements (
+                guild_id TEXT NOT NULL,
+                rank_key TEXT NOT NULL,
+                discord_id TEXT NOT NULL,
+                project_count INTEGER NOT NULL,
+                achieved_at TEXT NOT NULL,
+                PRIMARY KEY (guild_id, rank_key)
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO first_rank_achievements (
+                guild_id, rank_key, discord_id, project_count, achieved_at
+            )
+            SELECT guild_id, rank_key, discord_id, project_count, awarded_at
+            FROM user_awarded_ranks
+            ORDER BY awarded_at ASC, discord_id ASC
+            """
+        )
+
+        # Credit rank milestones earned before ArchGems existed, exactly once.
+        pending_rank_rewards = conn.execute(
+            "SELECT guild_id, discord_id, rank_key FROM user_awarded_ranks WHERE archgems_reward = 0"
+        ).fetchall()
+        for awarded_rank in pending_rank_rewards:
+            reward = RANK_ARCHGEMS_REWARDS.get(awarded_rank["rank_key"], 2000)
+            conn.execute(
+                "UPDATE user_awarded_ranks SET archgems_reward = ? WHERE guild_id = ? AND discord_id = ? AND rank_key = ?",
+                (reward, awarded_rank["guild_id"], awarded_rank["discord_id"], awarded_rank["rank_key"]),
+            )
+            conn.execute(
+                "UPDATE users SET shop_tokens = shop_tokens + ? WHERE discord_id = ?",
+                (reward, awarded_rank["discord_id"]),
+            )
 
 
 def get_user(discord_id: str) -> dict | None:
@@ -304,8 +379,14 @@ def set_card_prefs(
     bg: str | None = None,
     color: str | None = None,
     code_color: str | None = None,
+    sticker: str | None = None,
 ) -> None:
-    candidates = {"card_bg": bg, "card_color": color, "card_code_color": code_color}
+    candidates = {
+        "card_bg": bg,
+        "card_color": color,
+        "card_code_color": code_color,
+        "card_sticker": sticker,
+    }
     fields = {k: v for k, v in candidates.items() if v is not None and k in _ALLOWED_CARD_COLUMNS}
     if not fields:
         return
@@ -315,6 +396,101 @@ def set_card_prefs(
             f"UPDATE users SET {assignments} WHERE discord_id = ?",
             (*fields.values(), str(discord_id)),
         )
+
+
+def get_shop_inventory(discord_id: str | int) -> set[str]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT item_id FROM user_shop_items WHERE discord_id = ?",
+            (str(discord_id),),
+        ).fetchall()
+        return {row["item_id"] for row in rows}
+
+
+def purchase_shop_item(
+    discord_id: str | int,
+    item_id: str,
+    price: int,
+    category: str,
+    value: str,
+) -> tuple[str, int]:
+    """Spend ArchGems, record an owned cosmetic, and equip it atomically."""
+    columns = {"frame": "card_frame", "title": "card_title", "sticker": "card_sticker"}
+    column = columns.get(category)
+    if column is None or int(price) < 0:
+        raise ValueError("Invalid shop item configuration.")
+
+    with _connect() as conn:
+        user = conn.execute(
+            "SELECT shop_tokens FROM users WHERE discord_id = ?", (str(discord_id),)
+        ).fetchone()
+        if user is None:
+            return "unregistered", 0
+        tokens = int(user["shop_tokens"])
+        owned = conn.execute(
+            "SELECT 1 FROM user_shop_items WHERE discord_id = ? AND item_id = ?",
+            (str(discord_id), str(item_id)),
+        ).fetchone()
+        if owned:
+            return "owned", tokens
+        if tokens < int(price):
+            return "insufficient", tokens
+
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "INSERT INTO user_shop_items (discord_id, item_id, purchased_at) VALUES (?, ?, ?)",
+            (str(discord_id), str(item_id), now),
+        )
+        conn.execute(
+            f"UPDATE users SET shop_tokens = shop_tokens - ?, {column} = ? WHERE discord_id = ?",
+            (int(price), str(value), str(discord_id)),
+        )
+        return "purchased", tokens - int(price)
+
+
+def equip_shop_item(
+    discord_id: str | int,
+    item_id: str,
+    category: str,
+    value: str,
+) -> tuple[str, int]:
+    """Equip a cosmetic already owned by the user."""
+    columns = {"frame": "card_frame", "title": "card_title", "sticker": "card_sticker"}
+    column = columns.get(category)
+    if column is None:
+        raise ValueError("Invalid shop item configuration.")
+
+    with _connect() as conn:
+        user = conn.execute(
+            "SELECT shop_tokens FROM users WHERE discord_id = ?", (str(discord_id),)
+        ).fetchone()
+        if user is None:
+            return "unregistered", 0
+        owned = conn.execute(
+            "SELECT 1 FROM user_shop_items WHERE discord_id = ? AND item_id = ?",
+            (str(discord_id), str(item_id)),
+        ).fetchone()
+        if not owned:
+            return "not_owned", int(user["shop_tokens"])
+        conn.execute(
+            f"UPDATE users SET {column} = ? WHERE discord_id = ?",
+            (str(value), str(discord_id)),
+        )
+        return "equipped", int(user["shop_tokens"])
+
+
+def reset_card_style(discord_id: str | int) -> tuple[str, int]:
+    with _connect() as conn:
+        user = conn.execute(
+            "SELECT shop_tokens FROM users WHERE discord_id = ?", (str(discord_id),)
+        ).fetchone()
+        if user is None:
+            return "unregistered", 0
+        conn.execute(
+            "UPDATE users SET card_frame = 'none', card_title = '', card_sticker = '' WHERE discord_id = ?",
+            (str(discord_id),),
+        )
+        return "equipped", int(user["shop_tokens"])
 
 
 def record_post(
@@ -356,7 +532,8 @@ def record_post(
         conn.execute(
             """
             UPDATE users
-            SET xp = xp + 10, posts_count = posts_count + 1, last_post_at = ?
+            SET xp = xp + 10, shop_tokens = shop_tokens + 10,
+                posts_count = posts_count + 1, last_post_at = ?
             WHERE discord_id = ?
             """,
             (now, str(discord_id)),
@@ -720,6 +897,30 @@ def rank_period_was_posted(guild_id: str, period: str, period_key: str) -> bool:
         return row is not None
 
 
+def get_sticky_format_message(guild_id: str, channel_id: str) -> str | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT message_id FROM sticky_format_messages WHERE guild_id = ? AND channel_id = ?",
+            (str(guild_id), str(channel_id)),
+        ).fetchone()
+        return str(row["message_id"]) if row else None
+
+
+def set_sticky_format_message(guild_id: str, channel_id: str, message_id: str) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO sticky_format_messages (guild_id, channel_id, message_id, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(guild_id, channel_id) DO UPDATE SET
+                message_id = excluded.message_id,
+                updated_at = excluded.updated_at
+            """,
+            (str(guild_id), str(channel_id), str(message_id), now),
+        )
+
+
 def set_build_club_id(
     guild_id: str,
     discord_id: str,
@@ -941,20 +1142,66 @@ def get_awarded_rank_keys(guild_id: str, discord_id: str) -> set[str]:
         return {row["rank_key"] for row in rows}
 
 
-def record_awarded_rank(guild_id: str, discord_id: str, rank_key: str, project_count: int) -> bool:
-    """Atomically record a newly awarded rank; returns True only on first insert."""
+def record_awarded_rank(
+    guild_id: str,
+    discord_id: str,
+    rank_key: str,
+    project_count: int,
+    archgems_reward: int | None = None,
+) -> bool:
+    """Atomically record a new rank and credit its ArchGems once."""
+    rank = rank_key.strip().lower()
+    reward = RANK_ARCHGEMS_REWARDS.get(rank, 2000) if archgems_reward is None else max(0, int(archgems_reward))
     now = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO user_awarded_ranks (
-                guild_id, discord_id, rank_key, project_count, awarded_at
+                guild_id, discord_id, rank_key, project_count, awarded_at, archgems_reward
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (str(guild_id), str(discord_id), rank_key.strip().lower(), int(project_count), now),
+            (str(guild_id), str(discord_id), rank, int(project_count), now, reward),
         )
+        if cur.rowcount > 0 and reward > 0:
+            conn.execute(
+                "UPDATE users SET shop_tokens = shop_tokens + ? WHERE discord_id = ?",
+                (reward, str(discord_id)),
+            )
         return cur.rowcount > 0
+
+
+def claim_first_rank_achievement(
+    guild_id: str | int,
+    rank_key: str,
+    discord_id: str | int,
+    project_count: int,
+) -> bool:
+    """Atomically claim the first completion of a rank goal in a guild."""
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        prior = conn.execute(
+            """
+            SELECT discord_id, project_count, awarded_at
+            FROM user_awarded_ranks
+            WHERE guild_id = ? AND rank_key = ?
+            ORDER BY awarded_at ASC, discord_id ASC
+            LIMIT 1
+            """,
+            (str(guild_id), str(rank_key).strip().lower()),
+        ).fetchone()
+        first_id = str(prior["discord_id"]) if prior else str(discord_id)
+        first_count = int(prior["project_count"]) if prior else int(project_count)
+        first_at = prior["awarded_at"] if prior else now
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO first_rank_achievements (
+                guild_id, rank_key, discord_id, project_count, achieved_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (str(guild_id), str(rank_key).strip().lower(), first_id, first_count, first_at),
+        )
+        return cur.rowcount > 0 and first_id == str(discord_id)
 
 
 def run(logger=None) -> None:

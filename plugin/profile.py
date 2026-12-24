@@ -7,6 +7,7 @@ from _utils import optional_import
 
 card = optional_import("card")
 db = optional_import("db")
+roles_mgr = optional_import("roles")
 
 
 def _require_user(discord_id: str) -> dict | None:
@@ -56,6 +57,7 @@ def build_profile_text(
     else:
         lines.append(f"- **Name:** {user['name']}")
     lines.append(f"- **Unique ID:** `{user['unique_id']}`")
+    lines.append(f"- **ArchGems:** {int(user.get('shop_tokens', 0)):,} AG")
     if guild_id is not None and db is not None and hasattr(db, "get_build_club_link"):
         bc = db.get_build_club_link(str(guild_id), str(target_id))
         if bc is not None:
@@ -64,6 +66,8 @@ def build_profile_text(
         lines.append(f"- **College:** {user['college']}")
     if _is_set(user.get("course")):
         lines.append(f"- **Course:** {user['course']}")
+    if _is_set(user.get("card_title")):
+        lines.append(f"- **Profile Title:** {user['card_title']}")
     lines.append(f"- **Updates:** {updates} | **Delivery:** {delivery}")
     return "\n".join(lines)
 
@@ -95,8 +99,74 @@ def build_progress_text(target_id: str | int, bot_mention: str = "@bot") -> str:
     return (
         f"**Progress - {_display_name(user)}** (`{user['unique_id']}`)\n"
         f"- **Tracked Posts:** {user['posts_count']}\n"
+        f"- **ArchGems:** {int(user.get('shop_tokens', 0)):,} AG\n"
         f"- **XP:** {user['xp']} (Level {level})"
     )
+
+
+def build_balance_embed(
+    target_id: str | int,
+    bot_mention: str = "@bot",
+) -> tuple[str | None, discord.Embed | None]:
+    user, err = _get_user_or_error(target_id, bot_mention=bot_mention)
+    if err:
+        return err, None
+    balance = int(user.get("shop_tokens", 0))
+    embed = discord.Embed(
+        title=f"ArchGems Balance · {_display_name(user)}",
+        description=f"**{balance:,} AG**",
+        color=discord.Color.from_rgb(49, 63, 69),
+    )
+    embed.add_field(name="Earn ArchGems", value="10 AG per tracked project, plus rank-up rewards.", inline=False)
+    embed.set_footer(text="Spend AG on profile styles with /shop.")
+    return None, embed
+
+
+async def build_progress_card_payload(
+    discord_user,
+    guild_id: str | int | None = None,
+    guild_name: str = "",
+    bot_mention: str = "@bot",
+) -> tuple[str | None, discord.File | None]:
+    user, err = _get_user_or_error(discord_user.id, bot_mention=bot_mention)
+    if err:
+        return err, None
+    if card is None or not hasattr(card, "render_progress_card"):
+        return "The visual progress card is unavailable right now.", None
+
+    if guild_id is not None:
+        cfg = db.get_guild_settings(str(guild_id))
+        verified_only = cfg.get("rank_count_mode", "verified") == "verified"
+        if roles_mgr is not None and hasattr(roles_mgr, "get_user_rank_progress"):
+            project_count, _current, _next, tiers = roles_mgr.get_user_rank_progress(
+                discord_user.id, guild_id
+            )
+        else:
+            project_count = db.get_user_project_count(
+                str(discord_user.id), guild_id=str(guild_id), verified_only=verified_only
+            )
+            tiers = db.get_rank_tiers(str(guild_id))
+    else:
+        project_count = int(user.get("posts_count", 0))
+        verified_only = False
+        tiers = [
+            {
+                "rank_key": rank_key,
+                "role_name": role_name,
+                "color_hex": color_hex,
+                "threshold": threshold,
+            }
+            for rank_key, role_name, color_hex, threshold in db.DEFAULT_RANK_TIERS
+        ]
+
+    image = await card.render_progress_card(
+        user,
+        project_count,
+        tiers,
+        guild_name=guild_name,
+        verified_only=verified_only,
+    )
+    return None, discord.File(image, filename="builder_progress.png")
 
 
 def build_profile_card_embed(
@@ -121,6 +191,7 @@ def build_profile_card_embed(
             embed.add_field(name="Build Club ID", value=f"`{bc['build_club_id']}`", inline=True)
     embed.add_field(name="Rank", value=f"#{rank} / {total}", inline=True)
     embed.add_field(name="XP", value=str(user["xp"]), inline=True)
+    embed.add_field(name="ArchGems", value=f"{int(user.get('shop_tokens', 0)):,} AG", inline=True)
     if _is_set(nick):
         embed.add_field(name="Nickname", value=nick, inline=True)
     else:
@@ -130,6 +201,8 @@ def build_profile_card_embed(
         embed.add_field(name="College", value=user["college"], inline=True)
     if _is_set(user.get("course")):
         embed.add_field(name="Course", value=user["course"], inline=True)
+    if _is_set(user.get("card_title")):
+        embed.add_field(name="Profile Title", value=user["card_title"], inline=True)
     embed.add_field(
         name="Delivery",
         value=f"{'DM' if user.get('dm_mode') else 'Server'} ({'Muted' if user.get('updates_muted') else 'Active'})",
@@ -165,6 +238,7 @@ def build_rank_text(target_id: str | int, bot_mention: str = "@bot") -> str:
     return (
         f"**Rank - {_display_name(user)}** (`{user['unique_id']}`)\n"
         f"- **Leaderboard Position:** #{rank} of {total}\n"
+        f"- **ArchGems:** {int(user.get('shop_tokens', 0)):,} AG\n"
         f"- **XP:** {user['xp']} | **Posts:** {user['posts_count']}"
     )
 
@@ -264,7 +338,25 @@ async def handle_status(message, bot_mention: str = "@bot") -> None:
 
 
 async def handle_progress(message, bot_mention: str = "@bot") -> None:
-    await message.reply(build_progress_text(message.author.id, bot_mention=bot_mention))
+    guild = getattr(message, "guild", None)
+    err, file = await build_progress_card_payload(
+        message.author,
+        guild_id=guild.id if guild is not None else None,
+        guild_name=getattr(guild, "name", "") if guild is not None else "",
+        bot_mention=bot_mention,
+    )
+    if err:
+        await message.reply(err)
+        return
+    await message.reply(file=file)
+
+
+async def handle_balance(message, bot_mention: str = "@bot") -> None:
+    err, embed = build_balance_embed(message.author.id, bot_mention=bot_mention)
+    if err:
+        await message.reply(err)
+        return
+    await message.reply(embed=embed)
 
 
 async def handle_profile_card(message, bot_mention: str = "@bot") -> None:

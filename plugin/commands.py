@@ -18,6 +18,7 @@ portfolio = optional_import("portfolio")
 profile = optional_import("profile")
 register = optional_import("register")
 roles_mgr = optional_import("roles")
+shop = optional_import("shop")
 tracker = optional_import("tracker")
 
 CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
@@ -58,6 +59,8 @@ _ADMIN_CMD_NAMES = frozenset({
     "set ub",
     "set cb",
     "set college",
+    "autosetall",
+    "stickformat",
     "roles enable",
     "roles disable",
     "roles on",
@@ -89,6 +92,7 @@ _ADMIN_CMD_PREFIXES = (
     "rank ",
     "disable ",
     "enable ",
+    "stickformat ",
 )
 _MSG_BOOL_FLAGS = {
     "mute": ("handle_mute", True),
@@ -114,7 +118,7 @@ def build_invite_url(client_id_override: str | int | None = None) -> str:
         client_id = cred.get_cred("DISCORD_CLIENT_ID", "") if cred else ""
     return (
         f"https://discord.com/oauth2/authorize"
-        f"?client_id={client_id}&permissions=275146460224&scope=bot%20applications.commands"
+        f"|client_id={client_id}&permissions=275146460224&scope=bot%20applications.commands"
     )
 
 
@@ -189,9 +193,14 @@ def build_server_settings_text(guild) -> str:
 def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed]:
     sections = [
         (
-            "Bot Guide - Overview & Post Format",
-            f"Use `/` slash commands, `{prefix}` prefix commands (like `{prefix}portfolio`), or tag {tag} before a command.\n\n"
-            "**Tracking Posts Format** (attachments optional, description at least 60 chars):\n"
+            "Bot Guide - Getting Started & Build Posts",
+            f"Use `/` slash commands, `{prefix}` prefix commands, or tag {tag} before a command.\n\n"
+            f"- `/register` | `{prefix}register` - Register and receive a Higharch ID.\n"
+            f"- `/buildclubid` | `{prefix}set <BCL-ID>` | `{prefix}buildclubid` | `{prefix}bcid` - Link, view, or clear your Pogo Build Club ID. Prefix aliases also include `{prefix}setbuildclubid` and `{prefix}buildclubidset`.\n"
+            f"- `{prefix}myid` - Choose your college and get its configured Build Club ID folder.\n"
+            f"- `{prefix}format` - Show the message format for build submissions.\n"
+            f"- `/post` - Submit a build with a title and description; your linked ID is used unless you provide `unique_id`.\n\n"
+            "**Message post format** (include a description; attachments are optional):\n"
             "```\n"
             "id: BCL-AECWB-0154\n"
             "project name: Your project name\n"
@@ -199,59 +208,63 @@ def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed
             "tech stack: Python, Discord.py, SQLite\n"
             "```\n"
             "Replace the example details with your own project description.\n"
-            "Holders of the **Monarch** role react with the tick to verify posts. Verified builders climb colored rank roles "
-            "(**Rising** @ 10, **Skilled** @ 20, **Elite** @ 30), earn **Wall of Monarch** certificates, gain **+5 XP** per "
-            "surpassed builder in the `wom` channel, and appear in embedded newcomer lists.",
+            "Use your linked Pogo Build Club ID, or your registered `HA-XXXX` ID. Posts are tracked in configured build channels and verified by a Monarch tick reaction.",
         ),
         (
-            "Bot Guide - Profile & Custom Cards",
-            f"- `/register` | `{prefix}register` | {tag} `register` - Register and get a Unique ID\n"
-            f"- `{prefix}myid` - Enter your college and get its Build Club ID folder link\n"
-            f"- `/profile` | `/p` | `{prefix}profile` | `{prefix}p` - View your profile (or another member)\n"
-            f"- `/status` | `{prefix}status` - Account status, mute/DM mode, and last post\n"
-            f"- `/progress` | `/pr` | `{prefix}progress` | `{prefix}pr` - Tracked posts, XP, and level\n"
-            f"- `/profile_card` | `/pc` | `{prefix}profile card` | `{prefix}pc` - Visual PNG profile card\n"
-            f"- `/pcc` | `{prefix}pcc [1|2] [color|#HEX]` - Customize card background, pill & ID colors",
+            "Bot Guide - Profiles, Projects & Portfolios",
+            f"- `/profile` | `/p` | `{prefix}profile` | `{prefix}p` [@member] - View a profile.\n"
+            f"- `/profile_card` | `/pc` | `{prefix}profile card` | `{prefix}pc` [@member] - View a profile card.\n"
+            f"- `/pcc` | `{prefix}pcc [1-6|background] [color] [ID text color]` - View or customize your card background and colors.\n"
+            f"- `/shop` | `{prefix}shop` - Browse frames, profile titles, and stickers with your ArchGems (AG).\n"
+            f"- `/buy <item>` | `{prefix}buy <item>` - Unlock and equip a shop item.\n"
+            f"- `/equip <item>` | `{prefix}equip <item>` - Equip an owned item or reset with `standard`.\n"
+            f"- `/status` | `{prefix}status` - View account status, notification settings, and last post.\n"
+            f"- `/progress` | `/pr` | `{prefix}progress` | `{prefix}pr` - See your three rank goals and status in a progress image.\n"
+            f"- `/balance` | `/bal` | `{prefix}balance` | `{prefix}bal` - View your ArchGems balance.\n"
+            f"- `/posts` | `{prefix}posts` - View your recent tracked posts.\n"
+            f"- `/projects [member]` | `{prefix}projects [@member]` - List tracked projects.\n"
+            f"- `/portfolio [member] [format]` | `{prefix}portfolio [@member] [pdf|md|txt]` - Export a project portfolio.\n"
+            f"- `/rank` | `{prefix}rank` - View your leaderboard rank.\n"
+            f"- `/leaderboard` | `{prefix}leaderboard` - View the top builders.\n"
+            f"- `/roles` | `{prefix}roles` - View verifier role, rank tiers, and your progress.",
         ),
         (
-            "Bot Guide - Tracking, Portfolio & Ranks",
-            f"- `/post` - Submit tracked post (or send formatted text directly / {tag} `<post>`)\n"
-            f"- `/posts` | `{prefix}posts` - View your recent tracked posts\n"
-            f"- `/projects` | `{prefix}projects [@user]` - List tracked projects\n"
-            f"- `/portfolio` | `{prefix}portfolio [@user] [pdf|md|txt]` - Export document of all projects & descriptions\n"
-            f"- `/buildclubid` | `{prefix}set BCL-AECWB-0154` - Link the ID issued by your Pogo bot\n"
-            f"- `{prefix}buildclubid <id|clear>` | `{prefix}bcid` - View or unlink your linked ID\n"
-            f"- `/roles` | `{prefix}roles` - View Monarch & rank roles (10 / 20 / 30 projects)\n"
-            f"- `/rank` | `{prefix}rank` - View your rank; admins can use `{prefix}rank #channel` for scheduled rankings\n"
-            f"- `/leaderboard` | `{prefix}leaderboard` - View top builders leaderboard",
+            "Bot Guide - Notifications & Utility",
+            f"- `/nickname <name>` | `{prefix}nickname <name|clear>` | `{prefix}set nickname <name>` - Set or clear your nickname.\n"
+            f"- `/mute` | `{prefix}mute` or `{prefix}mute updates` - Mute bot notifications.\n"
+            f"- `/unmute` | `{prefix}unmute` or `{prefix}unmute updates` - Turn notifications back on.\n"
+            f"- `/dm enabled:true|false` | `{prefix}dm on` | `{prefix}dm off` - Choose DMs or the server channel for updates. Prefix aliases include `{prefix}route dm`, `{prefix}set dm`, `{prefix}route server`, and `{prefix}set server`.\n"
+            f"- `/settings` | `{prefix}settings` - View nickname, mute, and delivery settings.\n"
+            f"- `/ping` | `{prefix}ping` - Check bot responsiveness and latency.\n"
+            f"- `/invite` | `{prefix}invite` - Get the bot invite link.\n"
+            f"- `/help` | `{prefix}help` | {tag} `help` - Open this guide.",
         ),
         (
-            "Bot Guide - Notifications, Nickname & Utility",
-            f"- `/nickname` | `{prefix}nickname <name|clear>` | `{prefix}set nickname <name>` - Set or clear nickname\n"
-            f"- `/mute` | `{prefix}mute` - Mute post updates, rank-ups & Wall of Monarch certificates\n"
-            f"- `/unmute` | `{prefix}unmute` - Unmute bot notifications\n"
-            f"- `/dm` | `{prefix}dm on` / `{prefix}dm off` - Wire updates to DM or server channel\n"
-            f"- `/settings` | `{prefix}settings` - View nickname, mute & DM settings\n"
-            f"- `/ping` | `{prefix}ping` - Bot responsiveness & latency\n"
-            f"- `/invite` | `{prefix}invite` - Get bot invite link\n"
-            f"- `/help` | `{prefix}help` | {tag} `help` - Open this paginated bot guide",
+            "Bot Guide - Admin: Channels & Build Setup",
+            "Admin commands require server administrator or manager permissions.\n\n"
+            f"- `/set_channel [channel]` | `{prefix}setchannel [#channel]` - Restrict bot commands to one channel; prefix form defaults to the current channel.\n"
+            f"- `/clear_channel` | `{prefix}clearchannel` - Remove the command channel restriction.\n"
+            f"- `{prefix}set ub #channel|id` or `{prefix}set nb #channel|id` - Set the unique self-built channel (`nb` is an alias).\n"
+            f"- `{prefix}set cb #channel|id` - Set the completed guided-build channel. Use `clear` to unset either channel.\n"
+            f"- `{prefix}rank #channel|status|clear` - Set, view, or clear the daily, weekly, and monthly rankings channel (UTC).\n"
+            f"- `/wom [channel]` | `{prefix}wom #channel|status|clear` - Set, view, or clear the Wall of Monarch channel.\n"
+            f"- `{prefix}set college <name> <Google Drive folder URL>` - Add a college folder for `{prefix}myid`.\n"
+            f"- `{prefix}stickformat <#channel|id|all>` - Post or update and pin the build format in configured UB/CB channels.\n"
+            f"- `/server_settings` | `{prefix}serversettings` or `{prefix}server_settings` - View server command channel, build channels, verifier, and rank settings.",
         ),
         (
-            "Bot Guide - Server & Admin Setup",
-            f"- `/setup_roles` | `{prefix}setuproles` - Create Monarch & colored rank roles\n"
-            f"- `/role_options` | `{prefix}roleoptions <enable|disable|mode|stack|sync>` - Configure rank roles (alias `{prefix}roles`)\n"
-            f"- `/set_rank_role` | `{prefix}setrankrole <tier> [@role] [#HEX] [threshold]` - Customize rank tiers\n"
-            f"- `/wom` | `{prefix}wom <#channel|id|status|clear>` - Set Wall of Monarch ranking & join channel\n"
-            f"- `/buildclub` | `{prefix}buildclub <links|link|unlink>` - Manage Build Club ID links\n"
-            f"- `{prefix}set ub #channel|id` / `{prefix}set cb #channel|id` - Set unique self-build / completed guided-build channels\n"
-            f"- `{prefix}set college <name> <Google Drive folder URL>` - Save a college ID folder for `{prefix}myid`\n"
-            f"- `{prefix}disable [#channel]` / `{prefix}enable [#channel]` - Disable or restore commands in a channel\n"
-            f"- `/set_prefix` | `{prefix}setprefix <prefix>` - Change server command prefix\n"
-            f"- `/set_channel` | `{prefix}setchannel [#channel]` - Lock bot commands to one channel\n"
-            f"- `/clear_channel` | `{prefix}clearchannel` - Allow bot commands in all channels\n"
-            f"- `/set_role` | `{prefix}setrole [@role|monarch]` - Set custom verifier role or reset to Monarch\n"
-            f"- `/set_verified_emoji` | `{prefix}setemoji [emoji|clear]` - Set verification tick emoji\n"
-            f"- `/server_settings` | `{prefix}serversettings` - View server channel, role, WOM & prefix config",
+            "Bot Guide - Admin: Roles, IDs & Controls",
+            "Admin commands require server administrator or manager permissions.\n\n"
+            f"- `/setup_roles` | `{prefix}setuproles` or `{prefix}setup_roles` - Create or check Monarch and rank roles.\n"
+            f"- `{prefix}autosetall` - Set up roles, answer prompts for missing UB/CB, rankings, and WOM channels, then review duplicate role cleanup.\n"
+            f"- `/role_options` | `{prefix}roleoptions` or `{prefix}role_options` - Configure automatic rank roles. Prefix forms: `{prefix}roleoptions enable|disable`, `{prefix}roleoptions mode verified|all`, `{prefix}roleoptions stack on|off`, `{prefix}roleoptions sync`; `{prefix}roles` accepts these too.\n"
+            f"- `/set_rank_role` | `{prefix}setrankrole` or `{prefix}set_rank_role` - Customize a tier. Prefix syntax: `<rising|skilled|elite> [@role] [color] [threshold]`.\n"
+            f"- `/set_role [role]` | `{prefix}setrole [@role|monarch]` - Set the verifier role; omit or use `monarch` to reset it.\n"
+            f"- `/set_verified_emoji [emoji]` | `{prefix}setemoji [emoji|clear]` - Set or reset the verified reaction.\n"
+            f"- `/buildclub` | `{prefix}buildclub links|link|unlink` - Administer Build Club ID links.\n"
+            f"- `/set_prefix <prefix>` | `{prefix}setprefix <prefix>` or `{prefix}set_prefix <prefix>` - Change the server prefix.\n"
+            f"- `{prefix}disable [#channel]` / `{prefix}enable [#channel]` - Disable or restore commands in the current or named channel.\n"
+            f"- `/help` - Browse all help pages with the page buttons.",
         ),
     ]
     total = len(sections)
@@ -271,10 +284,11 @@ class HelpView(discord.ui.View):
     """Paginated help menu with Previous and Next buttons."""
 
     def __init__(self, pages: list[discord.Embed], author_id: int) -> None:
-        super().__init__(timeout=180)
+        super().__init__(timeout=900)
         self.pages = pages
         self.author_id = author_id
         self.index = 0
+        self.message = None
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
@@ -287,6 +301,15 @@ class HelpView(discord.ui.View):
             await interaction.response.send_message("Run `/help` yourself to browse pages.", ephemeral=True)
             return False
         return True
+
+    async def on_timeout(self) -> None:
+        for item in self.children:
+            item.disabled = True
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
 
     @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
     async def prev_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -318,7 +341,7 @@ async def handle_help(bot, message) -> None:
     guild = getattr(message, "guild", None)
     prefix = db.get_guild_settings(str(guild.id)).get("prefix", "!") if guild is not None and db is not None else "!"
     embed, view = build_help_payload(_bot_mention(bot), author_id=message.author.id, prefix=prefix)
-    await message.reply(embed=embed, view=view)
+    view.message = await message.reply(embed=embed, view=view)
 
 
 def _is_admin_command(cmd: str) -> bool:
@@ -386,6 +409,219 @@ async def _cmd_setup_roles(guild, logger=None) -> str:
     if r_warns:
         lines.append(f"- **Warnings:** {'; '.join(r_warns)}")
     return "\n".join(lines)
+
+
+def _find_duplicate_managed_roles(guild) -> list[object]:
+    if guild is None or db is None:
+        return []
+    cfg = db.get_guild_settings(str(guild.id))
+    managed_names = {"monarch", "rising builder", "skilled builder", "elite builder"}
+    keep_ids: dict[str, set[str]] = {}
+
+    verifier_id = str(cfg.get("verify_role_id") or "")
+    if verifier_id:
+        role = guild.get_role(int(verifier_id)) if verifier_id.isdigit() and hasattr(guild, "get_role") else None
+        if role is not None:
+            name = " ".join(role.name.casefold().split())
+            managed_names.add(name)
+            keep_ids.setdefault(name, set()).add(str(role.id))
+
+    for tier in db.get_rank_tiers(str(guild.id)):
+        name = " ".join(str(tier.get("role_name") or "").casefold().split())
+        if name:
+            managed_names.add(name)
+        role_id = str(tier.get("role_id") or "")
+        role = guild.get_role(int(role_id)) if role_id.isdigit() and hasattr(guild, "get_role") else None
+        if role is not None:
+            role_name = " ".join(role.name.casefold().split())
+            managed_names.add(role_name)
+            keep_ids.setdefault(role_name, set()).add(str(role.id))
+
+    groups: dict[str, list[object]] = {}
+    for role in getattr(guild, "roles", []) or []:
+        name = " ".join(str(getattr(role, "name", "")).casefold().split())
+        if name in managed_names:
+            groups.setdefault(name, []).append(role)
+
+    duplicates: list[object] = []
+    for name, roles in groups.items():
+        if len(roles) < 2:
+            continue
+        configured_ids = keep_ids.get(name, set())
+        if configured_ids:
+            duplicates.extend(role for role in roles if str(role.id) not in configured_ids)
+        else:
+            keeper = min(roles, key=lambda role: int(getattr(role, "id", 0)))
+            duplicates.extend(role for role in roles if role.id != keeper.id)
+    return duplicates
+
+
+class AutoSetAllConfirmationView(discord.ui.View):
+    def __init__(self, guild, initiating_user_id: int, setup_summary: str, duplicates: list[object], logger=None) -> None:
+        super().__init__(timeout=180)
+        self.guild = guild
+        self.initiating_user_id = initiating_user_id
+        self.setup_summary = setup_summary
+        self.duplicates = duplicates
+        self.logger = logger
+        self.message = None
+
+    async def _guard(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.initiating_user_id:
+            await interaction.response.send_message("Only the admin who started `!autosetall` can confirm this cleanup.", ephemeral=True)
+            return False
+        if not is_guild_admin(interaction.user):
+            await interaction.response.send_message("You need server admin permissions to confirm role cleanup.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Yes, delete duplicates", style=discord.ButtonStyle.danger)
+    async def confirm_delete(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not await self._guard(interaction):
+            return
+        await interaction.response.edit_message(content="Removing duplicate role names…", embed=None, view=None)
+        deleted: list[str] = []
+        failed: list[str] = []
+        for role in self.duplicates:
+            try:
+                await role.delete(reason=f"Duplicate role cleanup confirmed by {interaction.user}")
+                deleted.append(role.name)
+            except (discord.Forbidden, discord.HTTPException, AttributeError) as exc:
+                failed.append(f"{role.name} ({exc})")
+        lines = [self.setup_summary]
+        lines.append(f"Deleted **{len(deleted)}** duplicate role(s)." if deleted else "No duplicate roles were deleted.")
+        if failed:
+            lines.append("Could not delete: " + ", ".join(failed))
+        await interaction.followup.send("\n".join(lines), ephemeral=True)
+        if self.logger:
+            self.logger.working(f"commands: autosetall deleted {len(deleted)} duplicate roles in guild {self.guild.id}")
+
+    @discord.ui.button(label="No, keep them", style=discord.ButtonStyle.secondary)
+    async def cancel_delete(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not await self._guard(interaction):
+            return
+        await interaction.response.edit_message(
+            content=f"Cancelled. No duplicate roles were deleted.\n{self.setup_summary}",
+            embed=None,
+            view=None,
+        )
+
+    async def on_timeout(self) -> None:
+        if self.message is None:
+            return
+        for item in self.children:
+            item.disabled = True
+        try:
+            await self.message.edit(view=self)
+        except discord.HTTPException:
+            pass
+
+
+async def _prompt_missing_autosetall_channels(bot, message, guild) -> list[str]:
+    if db is None:
+        return []
+    wait_for = getattr(bot, "wait_for", None)
+    settings = db.get_guild_settings(str(guild.id))
+    missing = (
+        ("UB unique self-build channel", "build_self_channel_id", "ub"),
+        ("CB completed guided-build channel", "build_guided_channel_id", "cb"),
+        ("scheduled rankings channel", "rank_channel_id", "rank"),
+        ("Wall of Monarch channel", "wom_channel_id", "wom"),
+    )
+    results: list[str] = []
+
+    for label, field, kind in missing:
+        if settings.get(field):
+            continue
+        if wait_for is None:
+            results.append(f"- {label}: not set; use the matching channel command later.")
+            continue
+
+        prompted_result = False
+        for attempt in range(3):
+            instruction = (
+                f"{message.author.mention}, which channel should I use for the **{label}**? "
+                "Reply with a channel mention or ID, or `skip`."
+            )
+            if attempt:
+                instruction = f"I couldn't use that channel. Send a valid text channel mention/ID, or `skip` to leave it unset."
+            await message.channel.send(instruction)
+
+            def check(reply):
+                return (
+                    getattr(getattr(reply, "author", None), "id", None) == message.author.id
+                    and getattr(getattr(reply, "channel", None), "id", None) == message.channel.id
+                )
+
+            try:
+                answer = await wait_for("message", check=check, timeout=60.0)
+            except asyncio.TimeoutError:
+                results.append(f"- {label}: left unset (setup prompt timed out).")
+                return results
+
+            raw = (getattr(answer, "content", "") or "").strip()
+            if raw.lower() in ("skip", "none", "later", "cancel"):
+                results.append(f"- {label}: skipped.")
+                prompted_result = True
+                break
+
+            candidate, error = _resolve_channel_id(guild, raw)
+            channel = guild.get_channel(int(candidate)) if candidate and hasattr(guild, "get_channel") else None
+            if error or channel is None or not hasattr(channel, "send"):
+                continue
+
+            if kind in ("ub", "cb"):
+                other_field = "build_guided_channel_id" if kind == "ub" else "build_self_channel_id"
+                if str(settings.get(other_field) or "") == str(candidate):
+                    await message.channel.send("UB and CB need separate channels so build counts stay accurate.")
+                    continue
+                db.set_guild_build_channel(str(guild.id), kind, candidate)
+            elif kind == "rank":
+                db.set_guild_rank_channel(str(guild.id), candidate)
+            else:
+                db.set_guild_wom_channel(str(guild.id), candidate)
+            settings[field] = str(candidate)
+            results.append(f"- {label}: set to <#{candidate}>.")
+            prompted_result = True
+            break
+
+        if not prompted_result:
+            results.append(f"- {label}: left unset after 3 invalid replies.")
+
+    return results
+
+
+async def _handle_autosetall(bot, message, logger=None) -> None:
+    guild = getattr(message, "guild", None)
+    if guild is None:
+        await message.reply("`autosetall` can only run inside a server.")
+        return
+    if roles_mgr is None:
+        await message.reply("`roles` plugin is currently disabled, so `autosetall` cannot set up roles.")
+        return
+    setup_summary = await _cmd_setup_roles(guild, logger=logger)
+    channel_results = await _prompt_missing_autosetall_channels(bot, message, guild)
+    if channel_results:
+        setup_summary += "\n\n**Channel setup**\n" + "\n".join(channel_results)
+    synced, sync_warnings = await roles_mgr.sync_all_guild_ranks(guild, logger=logger)
+    setup_summary += f"\n- Existing member ranks synced: {synced}"
+    if sync_warnings:
+        setup_summary += "\n- **Rank sync notes:** " + "; ".join(sync_warnings)
+    duplicates = _find_duplicate_managed_roles(guild)
+    if not duplicates:
+        await message.reply(f"{setup_summary}\nNo unused duplicate managed roles found.")
+        return
+
+    shown_roles = duplicates[:20]
+    duplicate_list = "\n".join(f"- {role.mention} (`{role.name}` | `{role.id}`)" for role in shown_roles)
+    if len(duplicates) > len(shown_roles):
+        duplicate_list += f"\n- And {len(duplicates) - len(shown_roles)} more duplicate role(s)."
+    view = AutoSetAllConfirmationView(guild, message.author.id, setup_summary, duplicates, logger=logger)
+    view.message = await message.reply(
+        f"{setup_summary}\n\n**Are you sure you want to delete these duplicate roles|**\n"
+        f"Deleting a role also removes it from members and role-based permissions.\n{duplicate_list}",
+        view=view,
+    )
 
 
 async def _cmd_role_options(guild, arg: str, logger=None) -> str:
@@ -478,7 +714,7 @@ async def _cmd_set_rank_role(guild, arg: str) -> str:
 def _cmd_set_prefix(guild, arg: str) -> str:
     cleaned = arg.strip()
     if not cleaned or any(ch.isspace() for ch in cleaned) or len(cleaned) > 5:
-        return "Prefix must be 1 to 5 non-whitespace characters (example: `!` or `?`)."
+        return "Prefix must be 1 to 5 non-whitespace characters (example: `!` or `|`)."
     db.set_guild_prefix(str(guild.id), cleaned)
     return f"Command prefix updated to `{cleaned}`."
 
@@ -543,6 +779,112 @@ def _cmd_set_build_channel(message, kind: str, arg: str, logger=None) -> str:
         logger.working(f"commands: guild {guild.id} set {'ub' if self_build else 'cb'} build channel to {channel_id}")
     label = "Unique self-built builds" if self_build else "Completed guided builds"
     return f"{label} will be tracked in <#{channel_id}>. Build submissions in other channels will be ignored."
+
+
+def build_post_format_text(prefix: str = "!") -> str:
+    return (
+        "**Build submission format** (include a description; attach files to the same message):\n"
+        "```text\n"
+        "id: BCL-AECWB-0154\n"
+        "project name: Your project name\n"
+        "description: Explain what you built and what it does.\n"
+        "tech stack: Python, Discord.py, SQLite\n"
+        "```\n"
+        f"Use your own Pogo ID. Link it first with `{prefix}set BCL-AECWB-0154`."
+    )
+
+
+def build_sticky_format_embed() -> discord.Embed:
+    embed = discord.Embed(
+        title="Build Submission Format",
+        description=(
+            "Post a completed build in this channel using the format below. "
+            "Include a description. Attach supporting files to the same message if you have them."
+        ),
+        color=discord.Color.from_rgb(74, 89, 100),
+    )
+    embed.add_field(
+        name="Copy this format",
+        value=(
+            "```text\n"
+            "id: BCL-AECWB-0154\n"
+            "project name: Your project name\n"
+            "description: Explain what you built and what it does.\n"
+            "tech stack: Python, Discord.py, SQLite\n"
+            "```"
+        ),
+        inline=False,
+    )
+    embed.add_field(name="ID", value="Use the Pogo ID you linked with the server's `set <id>` command.", inline=True)
+    embed.add_field(name="Build channel", value="`UB` = unique self-built  |  `CB` = completed guided build", inline=True)
+    embed.set_footer(text="Pinned by Higharch Bot")
+    return embed
+
+
+async def _publish_sticky_format(guild, channel, logger=None) -> tuple[str, bool]:
+    message = None
+    old_id = db.get_sticky_format_message(str(guild.id), str(channel.id))
+    if old_id and hasattr(channel, "fetch_message"):
+        try:
+            message = await channel.fetch_message(int(old_id))
+        except discord.NotFound:
+            message = None
+        except discord.HTTPException as exc:
+            return f"Could not update the existing format note in <#{channel.id}>: {exc}", False
+
+    embed = build_sticky_format_embed()
+    if message is not None:
+        await message.edit(embed=embed)
+        action = "Updated"
+    else:
+        message = await channel.send(embed=embed)
+        db.set_sticky_format_message(str(guild.id), str(channel.id), str(message.id))
+        action = "Posted"
+
+    pinned = bool(getattr(message, "pinned", False))
+    if not pinned:
+        try:
+            await message.pin(reason="Keep the build submission format visible in the UB/CB channel")
+            pinned = True
+        except discord.HTTPException as exc:
+            if logger:
+                logger.warn(f"commands: format note posted in {channel.id} but could not be pinned ({exc})")
+    return f"{action} the format note in <#{channel.id}>" + (" and pinned it." if pinned else "; I could not pin it (check Manage Messages)."), pinned
+
+
+async def _cmd_stick_format(guild, arg: str, logger=None) -> str:
+    cfg = db.get_guild_settings(str(guild.id))
+    allowed = {
+        str(channel_id)
+        for channel_id in (cfg.get("build_self_channel_id"), cfg.get("build_guided_channel_id"))
+        if channel_id
+    }
+    if not allowed:
+        return "Set the UB and/or CB channel first with `!set ub #channel` or `!set cb #channel`."
+
+    cleaned = arg.strip()
+    if cleaned.lower() == "all":
+        targets = sorted(allowed)
+    else:
+        target, error = _resolve_channel_id(guild, cleaned)
+        if error:
+            return f"Usage: `stickformat <channel_id|#channel|all>`. {error}"
+        if target not in allowed:
+            return "`stickformat` only works in the configured UB and CB channels. Use `all` for both."
+        targets = [target]
+
+    results = []
+    for target_id in targets:
+        channel = guild.get_channel(int(target_id)) if hasattr(guild, "get_channel") else None
+        if channel is None:
+            results.append(f"Could not find <#{target_id}> in this server.")
+            continue
+        try:
+            result, _pinned = await _publish_sticky_format(guild, channel, logger=logger)
+        except discord.HTTPException as exc:
+            result = f"Could not post the format note in <#{target_id}>: {exc}"
+        results.append(result)
+    return "\n".join(results)
 
 
 def _cmd_set_college_drive(guild, arg: str) -> str:
@@ -635,7 +977,14 @@ async def _handle_myid(bot, message) -> None:
         )
 
 
-async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None, bot_id: int | None = None) -> None:
+async def _handle_admin_mention(
+    message,
+    normalized: str,
+    cmd: str,
+    logger=None,
+    bot_id: int | None = None,
+    bot=None,
+) -> None:
     guild = getattr(message, "guild", None)
     if guild is None:
         await message.reply("Server configuration commands must be run inside a server.")
@@ -660,6 +1009,11 @@ async def _handle_admin_mention(message, normalized: str, cmd: str, logger=None,
         reply = await _cmd_set_emoji(message, normalized[len("setemoji"):].strip())
     elif cmd in ("setuproles", "setup_roles"):
         reply = await _cmd_setup_roles(guild, logger=logger)
+    elif cmd == "autosetall":
+        await _handle_autosetall(bot, message, logger=logger)
+        return
+    elif cmd == "stickformat" or cmd.startswith("stickformat "):
+        reply = await _cmd_stick_format(guild, normalized[len("stickformat"):].strip(), logger=logger)
     elif cmd in ("roleoptions", "role_options") or cmd.startswith(("roleoptions ", "role_options ")):
         prefix_len = len("role_options") if cmd.startswith("role_options") else len("roleoptions")
         reply = await _cmd_role_options(guild, normalized[prefix_len:].strip(), logger=logger)
@@ -718,6 +1072,8 @@ def _profile_handlers() -> dict[str, object]:
         "status": profile.handle_status,
         "progress": profile.handle_progress,
         "pr": profile.handle_progress,
+        "balance": profile.handle_balance,
+        "bal": profile.handle_balance,
         "rank": profile.handle_rank,
         "leaderboard": profile.handle_leaderboard,
         "posts": profile.handle_posts,
@@ -732,10 +1088,16 @@ def _is_recognized_command(cmd: str) -> bool:
         or cmd in (
             "register",
             "myid",
+            "format",
             "settings",
             "nickname",
             "set nickname",
             "pcc",
+            "shop",
+            "buy",
+            "equip",
+            "balance",
+            "bal",
             "ping",
             "invite",
             "help",
@@ -764,8 +1126,11 @@ def _is_recognized_command(cmd: str) -> bool:
             "nickname ",
             "set nickname ",
             "pcc ",
+            "buy ",
+            "equip ",
             "projects ",
             "myid ",
+            "format ",
             "set ",
             "portfolio ",
             "buildclubid ",
@@ -835,7 +1200,7 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
 
     if _is_admin_command(cmd):
         bot_id = getattr(getattr(bot, "user", None), "id", None)
-        await _handle_admin_mention(message, normalized, cmd, logger=logger, bot_id=bot_id)
+        await _handle_admin_mention(message, normalized, cmd, logger=logger, bot_id=bot_id, bot=bot)
         return
 
     if cmd == "register":
@@ -849,6 +1214,12 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
         await _handle_myid(bot, message)
         return
 
+    if cmd == "format":
+        guild = getattr(message, "guild", None)
+        prefix = db.get_guild_settings(str(guild.id)).get("prefix", "!") if guild is not None and db is not None else "!"
+        await message.reply(build_post_format_text(prefix=prefix))
+        return
+
     if cmd == "set" or cmd.startswith("set "):
         rest = normalized[len("set"):].strip()
         parts = rest.split(None, 1)
@@ -860,7 +1231,7 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
             await message.reply("Usage: `!set BCL-AECWB-0154` to link your Build Club ID.")
             return
         if not POGO_ID_RE.fullmatch(build_id):
-            await message.reply("Use the Pogo ID format `BCL-AECWB-0154` with `!set <id>`. Your ID must start with `BCL-` and end with four digits.")
+            await message.reply("Use the Pogo ID format `BCL-AECWB-0154` with the server's `set <id>` command. Your ID must start with `BCL-` and end with four digits.")
             return
         if buildclub is None:
             await message.reply("`buildclub` plugin is currently disabled.")
@@ -920,7 +1291,7 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
         await profile.handle_projects(message, bot_mention=tag, target_member=target_member)
         return
 
-    if cmd in ("profile card", "pc", "profile", "p", "status", "progress", "pr", "rank", "leaderboard", "posts"):
+    if cmd in ("profile card", "pc", "profile", "p", "status", "progress", "pr", "balance", "bal", "rank", "leaderboard", "posts"):
         handlers = _profile_handlers()
         if not handlers:
             await message.reply("`profile` plugin is currently disabled.")
@@ -956,6 +1327,27 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
             await message.reply("`card` plugin is currently disabled.")
             return
         await card.handle_pcc(message, args_text=normalized[3:].strip(), bot_mention=tag)
+        return
+
+    if cmd == "shop":
+        if shop is None:
+            await message.reply("`shop` plugin is currently disabled.")
+            return
+        await shop.handle_shop(message)
+        return
+
+    if cmd == "buy" or cmd.startswith("buy "):
+        if shop is None:
+            await message.reply("`shop` plugin is currently disabled.")
+            return
+        await shop.handle_buy(message, normalized[len("buy"):].strip())
+        return
+
+    if cmd == "equip" or cmd.startswith("equip "):
+        if shop is None:
+            await message.reply("`shop` plugin is currently disabled.")
+            return
+        await shop.handle_equip(message, normalized[len("equip"):].strip())
         return
 
     if cmd == "ping":

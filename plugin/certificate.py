@@ -149,6 +149,7 @@ def build_rank_climb_embed(
     role=None,
     project_count: int = 0,
     next_tier: dict | None = None,
+    archgems_awarded: int = 0,
 ) -> discord.Embed:
     """Build the embedded congratulations message for climbing to a rank."""
     display_name = (
@@ -172,6 +173,9 @@ def build_rank_climb_embed(
     embed.add_field(name="Rank Achieved", value=rank_name, inline=True)
     embed.add_field(name="Projects Built", value=str(project_count), inline=True)
     embed.add_field(name="Unique ID", value=f"`{user_record.get('unique_id', 'HA-0000')}`", inline=True)
+    if archgems_awarded:
+        embed.add_field(name="ArchGems Earned", value=f"+{archgems_awarded:,} AG", inline=True)
+        embed.add_field(name="ArchGems Balance", value=f"{int(user_record.get('shop_tokens', 0)):,} AG", inline=True)
 
     if next_tier is not None:
         remaining = max(0, int(next_tier["threshold"]) - project_count)

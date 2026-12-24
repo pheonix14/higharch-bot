@@ -15,6 +15,7 @@ portfolio = optional_import("portfolio")
 profile = optional_import("profile")
 register = optional_import("register")
 roles_mgr = optional_import("roles")
+shop = optional_import("shop")
 taskq = optional_import("taskq")
 tracker = optional_import("tracker")
 
@@ -82,6 +83,58 @@ def _register_profile_commands(tree: app_commands.CommandTree, client: discord.C
         if await _require_plugin(interaction, register, "register"):
             await register.handle_register_interaction(interaction, logger=logger)
 
+    @tree.command(name="shop", description="Browse profile card styles")
+    async def slash_shop(interaction: discord.Interaction):
+        if not await _require_plugin(interaction, shop, "shop") or not await _require_plugin(interaction, db, "db"):
+            return
+        if db.get_user(str(interaction.user.id)) is None:
+            await interaction.response.send_message(
+                "Register first to earn ArchGems (AG) and customize your profile card.",
+                ephemeral=True,
+            )
+            return
+        view = shop.ShopView(interaction.user.id)
+        embed, file = await shop.make_shop_display(interaction.user, interaction.user.id, view.selected_item_id)
+        response_kwargs = {"embed": embed, "view": view, "ephemeral": True}
+        if file is not None:
+            response_kwargs["file"] = file
+        await interaction.response.send_message(**response_kwargs)
+
+    @tree.command(name="buy", description="Unlock and equip a profile card style")
+    @app_commands.choices(item=shop.SHOP_CHOICES if shop is not None else [])
+    async def slash_buy(interaction: discord.Interaction, item: app_commands.Choice[str]):
+        if not await _require_plugin(interaction, shop, "shop") or not await _require_plugin(interaction, db, "db"):
+            return
+        text = shop.purchase_item(interaction.user.id, item.value)
+        embed, file = await shop.make_shop_display(interaction.user, interaction.user.id, item.value)
+        response_kwargs = {
+            "content": text,
+            "embed": embed,
+            "view": shop.ShopView(interaction.user.id, item.value),
+            "ephemeral": True,
+        }
+        if file is not None:
+            response_kwargs["file"] = file
+        await interaction.response.send_message(**response_kwargs)
+
+    @tree.command(name="equip", description="Equip an owned profile card style")
+    @app_commands.choices(item=shop.EQUIP_CHOICES if shop is not None else [])
+    async def slash_equip(interaction: discord.Interaction, item: app_commands.Choice[str]):
+        if not await _require_plugin(interaction, shop, "shop") or not await _require_plugin(interaction, db, "db"):
+            return
+        text = shop.equip_item(interaction.user.id, item.value)
+        selected = item.value if item.value != "standard" else None
+        embed, file = await shop.make_shop_display(interaction.user, interaction.user.id, selected)
+        response_kwargs = {
+            "content": text,
+            "embed": embed,
+            "view": shop.ShopView(interaction.user.id, selected),
+            "ephemeral": True,
+        }
+        if file is not None:
+            response_kwargs["file"] = file
+        await interaction.response.send_message(**response_kwargs)
+
     async def _send_profile(interaction: discord.Interaction, member: discord.Member | None = None):
         if not await _require_plugin(interaction, profile, "profile"):
             return
@@ -110,16 +163,44 @@ def _register_profile_commands(tree: app_commands.CommandTree, client: discord.C
             await interaction.response.send_message(profile.build_status_text(interaction.user.id, _bot_tag(client)))
 
     async def _send_progress(interaction: discord.Interaction):
-        if await _require_plugin(interaction, profile, "profile"):
-            await interaction.response.send_message(profile.build_progress_text(interaction.user.id, _bot_tag(client)))
+        if not await _require_plugin(interaction, profile, "profile"):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        err, file = await profile.build_progress_card_payload(
+            interaction.user,
+            guild_id=interaction.guild_id,
+            guild_name=getattr(interaction.guild, "name", "") if interaction.guild is not None else "",
+            bot_mention=_bot_tag(client),
+        )
+        if err:
+            await interaction.followup.send(err, ephemeral=True)
+            return
+        await interaction.followup.send(file=file, ephemeral=True)
 
-    @tree.command(name="progress", description="View your tracked posts, XP, and level")
+    @tree.command(name="progress", description="View your three builder goals as a progress card")
     async def slash_progress(interaction: discord.Interaction):
         await _send_progress(interaction)
 
     @tree.command(name="pr", description="Shortcut for /progress")
     async def slash_pr(interaction: discord.Interaction):
         await _send_progress(interaction)
+
+    async def _send_balance(interaction: discord.Interaction):
+        if not await _require_plugin(interaction, profile, "profile"):
+            return
+        err, embed = profile.build_balance_embed(interaction.user.id, bot_mention=_bot_tag(client))
+        if err:
+            await interaction.response.send_message(err, ephemeral=True)
+            return
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @tree.command(name="balance", description="View your ArchGems balance")
+    async def slash_balance(interaction: discord.Interaction):
+        await _send_balance(interaction)
+
+    @tree.command(name="bal", description="Shortcut for /balance")
+    async def slash_bal(interaction: discord.Interaction):
+        await _send_balance(interaction)
 
     async def _send_profile_card(interaction: discord.Interaction, member: discord.Member | None = None):
         if not await _require_plugin(interaction, profile, "profile"):
@@ -155,9 +236,9 @@ def _register_profile_commands(tree: app_commands.CommandTree, client: discord.C
     )
     @app_commands.choices(
         background=[
-            app_commands.Choice(name="1 - Halftone Dots", value="halftone"),
-            app_commands.Choice(name="2 - Ink Wash", value="ink"),
-        ]
+            app_commands.Choice(name=f"{index} - {name}", value=key)
+            for index, (key, (name, _filename)) in enumerate(card.CARD_BACKGROUNDS.items(), start=1)
+        ] if card is not None else []
     )
     async def slash_pcc(
         interaction: discord.Interaction,
@@ -180,7 +261,8 @@ def _register_profile_commands(tree: app_commands.CommandTree, client: discord.C
                 f"**Profile Card Customizer (`pcc`)**\n"
                 f"- **Current Background:** {bg_label}\n"
                 f"- **Current Pill Color:** `{user.get('card_color', '#360087')}`\n"
-                f"- **ID Text Color:** `{user.get('card_code_color', '#111111')}`",
+                f"- **ID Text Color:** `{user.get('card_code_color', '#111111')}`\n"
+                "Frames, profile titles, and stickers are available from `/shop`.",
                 view=card.PCCView(interaction.user.id),
                 ephemeral=True,
             )
@@ -326,10 +408,10 @@ def _register_tracking_commands(tree: app_commands.CommandTree, client: discord.
         embed = roles_mgr.build_roles_embed(interaction.guild, member=interaction.user)
         await interaction.response.send_message(embed=embed)
 
-    @tree.command(name="post", description="Submit a tracked build (description must be at least 60 characters)")
+    @tree.command(name="post", description="Submit a tracked build")
     @app_commands.describe(
         title="Post title",
-        description="Detailed description (at least 60 characters)",
+        description="Describe what you built",
         unique_id="Build Club ID (BCL-...); uses your linked ID if omitted",
         tech_stack="Languages, frameworks, and tools used",
         attachment="Optional file attachment",
@@ -414,6 +496,7 @@ def _register_message_and_utility_commands(tree: app_commands.CommandTree, clien
             )
             embed, view = cmd_mgr.build_help_payload(_bot_tag(client), author_id=interaction.user.id, prefix=prefix)
             await interaction.response.send_message(embed=embed, view=view)
+            view.message = await interaction.original_response()
 
 
 def _register_admin_commands(tree: app_commands.CommandTree) -> None:
