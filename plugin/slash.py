@@ -4,7 +4,7 @@ import discord
 from discord import app_commands
 
 from _utils import bot_mention as _bot_tag
-from _utils import optional_import
+from _utils import check_bot_owner, optional_import
 
 buildclub = optional_import("buildclub")
 card = optional_import("card")
@@ -35,10 +35,26 @@ _ADMIN_SLASH_CMDS = frozenset({
 
 
 class _ArchyTree(app_commands.CommandTree):
+    def __init__(self, client: discord.Client, logger=None) -> None:
+        super().__init__(client)
+        self._logger = logger
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if cmd_mgr is None:
             return True
         cmd_name = interaction.command.name if interaction.command else ""
+        if cmd_name == "resetall":
+            owner_ok, owner_err = await check_bot_owner(
+                self.client, getattr(interaction, "user", None), logger=self._logger
+            )
+            if owner_err:
+                await interaction.response.send_message(owner_err, ephemeral=True)
+                return False
+            if owner_ok:
+                extras = getattr(interaction, "extras", None)
+                if isinstance(extras, dict):
+                    extras["higharch_owner_verified"] = True
+                return True
         err = cmd_mgr.check_channel_allowed(
             getattr(interaction, "guild", None),
             getattr(interaction, "channel_id", None),
@@ -486,6 +502,11 @@ def _register_message_and_utility_commands(tree: app_commands.CommandTree, clien
         if await _require_plugin(interaction, cmd_mgr, "commands"):
             await interaction.response.send_message(f"**Invite Bot:** {cmd_mgr.build_invite_url()}", ephemeral=True)
 
+    @tree.command(name="resetall", description="Bot owner only: delete all user, post, rank, and shop records")
+    async def slash_resetall(interaction: discord.Interaction):
+        if await _require_plugin(interaction, cmd_mgr, "commands"):
+            await cmd_mgr.handle_resetall_interaction(client, interaction, logger=logger)
+
     @tree.command(name="help", description="Show all bot commands and post tracking format")
     async def slash_help(interaction: discord.Interaction):
         if await _require_plugin(interaction, cmd_mgr, "commands"):
@@ -723,7 +744,7 @@ def _register_admin_commands(tree: app_commands.CommandTree) -> None:
 
 def setup_slash_commands(client: discord.Client, logger=None) -> app_commands.CommandTree:
     """Register all slash commands on a CommandTree bound to client."""
-    tree = _ArchyTree(client)
+    tree = _ArchyTree(client, logger=logger)
     _register_profile_commands(tree, client, logger=logger)
     _register_tracking_commands(tree, client, logger=logger)
     _register_message_and_utility_commands(tree, client, logger=logger)

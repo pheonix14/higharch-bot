@@ -20,6 +20,7 @@ class FakeChannel:
 
     async def send(self, content=None, **kwargs):
         msg = FakeMessage(5555, self, None, content=content or "")
+        self.last_msg = msg
         self.sent.append((content, kwargs))
         return msg
 
@@ -84,6 +85,9 @@ class FakeResponse:
     def is_done(self):
         return self._done
 
+    async def defer(self, ephemeral: bool = False):
+        self._done = True
+
     async def send_message(self, content=None, **kwargs):
         self._done = True
         self._owner.responses.append({"content": content, "kwargs": kwargs})
@@ -140,15 +144,14 @@ async def test_track_slash_post_works_with_msg_kwargs_and_rank_all_mode(tmp_path
         description="Detailed slash submission description exceeding sixty characters cleanly.",
     )
     assert ok is True
-    assert len(interaction.responses) == 1
-    assert "Post tracked" in interaction.responses[0]["content"]
-    # Second reply (rank climb embed) went through followup with attachment
-    assert len(interaction.followups) == 1
+    assert len(channel.sent) == 1
+    assert len(interaction.followups) == 2
     assert interaction.followups[0]["kwargs"]["embed"] is not None
-    # Original tracking message is bound for verification, NOT the certificate message
+    assert "Your build is posted in" in interaction.followups[1]["content"]
+    # Public channel embed message is bound for verification with pending reaction
     posts = db.get_all_user_posts("40")
-    assert posts[-1]["message_id"] == str(interaction._orig.id)
-    assert "\u2611\ufe0f" in interaction._orig.reactions
+    assert posts[-1]["message_id"] == "5555"
+    assert "\u2611\ufe0f" in channel.last_msg.reactions
 
 
 @pytest.mark.asyncio

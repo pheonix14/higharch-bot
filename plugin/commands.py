@@ -7,7 +7,7 @@ import re
 import discord
 
 from _utils import bot_mention as _bot_mention
-from _utils import is_guild_admin, optional_import
+from _utils import check_bot_owner, is_guild_admin, optional_import
 
 buildclub = optional_import("buildclub")
 card = optional_import("card")
@@ -118,7 +118,7 @@ def build_invite_url(client_id_override: str | int | None = None) -> str:
         client_id = cred.get_cred("DISCORD_CLIENT_ID", "") if cred else ""
     return (
         f"https://discord.com/oauth2/authorize"
-        f"|client_id={client_id}&permissions=275146460224&scope=bot%20applications.commands"
+        f"?client_id={client_id}&permissions=275146460224&scope=bot%20applications.commands"
     )
 
 
@@ -264,6 +264,7 @@ def build_help_pages(tag: str = "@bot", prefix: str = "!") -> list[discord.Embed
             f"- `/buildclub` | `{prefix}buildclub links|link|unlink` - Administer Build Club ID links.\n"
             f"- `/set_prefix <prefix>` | `{prefix}setprefix <prefix>` or `{prefix}set_prefix <prefix>` - Change the server prefix.\n"
             f"- `{prefix}disable [#channel]` / `{prefix}enable [#channel]` - Disable or restore commands in the current or named channel.\n"
+            f"- `/resetall` | `{prefix}resetall` - Bot owner only: confirm and clear user, post, rank, and shop records.\n"
             f"- `/help` - Browse all help pages with the page buttons.",
         ),
     ]
@@ -1061,6 +1062,143 @@ async def _handle_admin_mention(
     await message.reply(reply)
 
 
+_RESETALL_PROMPT = (
+    "**Are you sure?** This will delete all user accounts, tracked posts, Build Club links, "
+    "ArchGems/shop purchases, awarded ranks, first rank achievements, and ranking period logs "
+    "**across ALL servers** (server channel and role settings will be kept). This cannot be undone."
+)
+
+
+class ResetAllConfirmationView(discord.ui.View):
+    """Owner-only confirmation view for deleting all user and activity records."""
+
+    def __init__(self, client, owner_id: int, logger=None) -> None:
+        super().__init__(timeout=60)
+        self.client = client
+        self.owner_id = owner_id
+        self.logger = logger
+        self.message = None
+        self._handled = False
+
+    async def _guard(self, interaction: discord.Interaction) -> bool:
+        if self._handled:
+            await interaction.response.send_message("This reset confirmation has already finished.", ephemeral=True)
+            return False
+        if getattr(interaction.user, "id", None) != self.owner_id:
+            await interaction.response.send_message("Only the bot owner can use this command.", ephemeral=True)
+            return False
+        ok, err = await check_bot_owner(self.client, interaction.user, logger=self.logger)
+        if self._handled:
+            await interaction.response.send_message("This reset confirmation has already finished.", ephemeral=True)
+            return False
+        if err:
+            await interaction.response.send_message(err, ephemeral=True)
+            return False
+        if not ok:
+            await interaction.response.send_message("Only the bot owner can use this command.", ephemeral=True)
+            return False
+        self._handled = True
+        self.stop()
+        return True
+
+    @discord.ui.button(label="Yes, delete all records", style=discord.ButtonStyle.danger)
+    async def confirm_reset(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not await self._guard(interaction):
+            return
+        if db is None:
+            await interaction.response.edit_message(content="Storage plugin (`db.py`) is unavailable.", view=None)
+            return
+        try:
+            deleted = await asyncio.to_thread(db.reset_user_records)
+        except Exception as exc:
+            if self.logger:
+                self.logger.error(f"commands: resetall failed for owner {interaction.user.id}: {exc}")
+            await interaction.response.edit_message(
+                content="Failed to reset database records. Check bot logs for details.",
+                view=None,
+            )
+            return
+        summary = ", ".join(f"{table}: {count}" for table, count in deleted.items())
+        if self.logger:
+            self.logger.working(f"commands: bot owner {interaction.user.id} reset user records ({summary})")
+        await interaction.response.edit_message(
+            content=(
+                "Deleted all user, post, link, shop, rank, first rank achievements, and ranking period records "
+                "across ALL servers (server channel and role settings kept).\n"
+                f"Cleared: {summary}"
+            ),
+            view=None,
+        )
+
+    @discord.ui.button(label="No, cancel", style=discord.ButtonStyle.secondary)
+    async def cancel_reset(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not await self._guard(interaction):
+            return
+        await interaction.response.edit_message(
+            content="Cancelled. No database records were deleted.",
+            view=None,
+        )
+
+    async def on_timeout(self) -> None:
+        if self._handled:
+            return
+        self._handled = True
+        for item in self.children:
+            item.disabled = True
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+
+async def handle_resetall_message(
+    bot,
+    message,
+    logger=None,
+    *,
+    verified_owner: bool = False,
+) -> None:
+    """Prompt the bot owner to confirm wiping user and activity records."""
+    if not verified_owner:
+        ok, err = await check_bot_owner(bot, getattr(message, "author", None), logger=logger)
+        if err:
+            await message.reply(err)
+            return
+        if not ok:
+            await message.reply("Only the bot owner can use this command.")
+            return
+    if db is None:
+        await message.reply("Storage plugin (`db.py`) is unavailable.")
+        return
+    view = ResetAllConfirmationView(bot, message.author.id, logger=logger)
+    view.message = await message.reply(_RESETALL_PROMPT, view=view)
+
+
+async def handle_resetall_interaction(client, interaction: discord.Interaction, logger=None) -> None:
+    """Slash handler prompting the bot owner to confirm wiping user and activity records."""
+    extras = getattr(interaction, "extras", None)
+    if not (isinstance(extras, dict) and extras.get("higharch_owner_verified")):
+        ok, err = await check_bot_owner(client, getattr(interaction, "user", None), logger=logger)
+        if err:
+            await interaction.response.send_message(err, ephemeral=True)
+            return
+        if not ok:
+            await interaction.response.send_message("Only the bot owner can use this command.", ephemeral=True)
+            return
+    if db is None:
+        await interaction.response.send_message("Storage plugin (`db.py`) is unavailable.", ephemeral=True)
+        return
+    view = ResetAllConfirmationView(client, interaction.user.id, logger=logger)
+    await interaction.response.send_message(_RESETALL_PROMPT, view=view, ephemeral=True)
+    if hasattr(interaction, "original_response"):
+        try:
+            view.message = await interaction.original_response()
+        except Exception as exc:
+            if logger and hasattr(logger, "warn"):
+                logger.warn(f"commands: could not bind slash resetall confirmation message: {exc}")
+
+
 def _profile_handlers() -> dict[str, object]:
     if profile is None:
         return {}
@@ -1101,6 +1239,7 @@ def _is_recognized_command(cmd: str) -> bool:
             "ping",
             "invite",
             "help",
+            "resetall",
             "roles",
             "portfolio",
             "buildclubid",
@@ -1184,19 +1323,33 @@ async def handle_command(bot, message, cmd_text: str, logger=None) -> None:
         member=getattr(message, "author", None),
         command=command_name,
     )
+    channel_err = None if is_submission else check_channel_allowed(
+        getattr(message, "guild", None),
+        getattr(getattr(message, "channel", None), "id", None),
+        member=getattr(message, "author", None),
+        is_admin_setup=_is_admin_command(cmd),
+    )
+
+    if cmd == "resetall":
+        if disabled_err or channel_err:
+            owner_ok, owner_err = await check_bot_owner(bot, getattr(message, "author", None), logger=logger)
+            if owner_err:
+                await message.reply(owner_err)
+                return
+            if not owner_ok:
+                await message.reply(disabled_err or channel_err)
+                return
+            await handle_resetall_message(bot, message, logger=logger, verified_owner=True)
+            return
+        await handle_resetall_message(bot, message, logger=logger)
+        return
+
     if disabled_err and not is_submission:
         await message.reply(disabled_err)
         return
-    if not is_submission:
-        channel_err = check_channel_allowed(
-            getattr(message, "guild", None),
-            getattr(getattr(message, "channel", None), "id", None),
-            member=getattr(message, "author", None),
-            is_admin_setup=_is_admin_command(cmd),
-        )
-        if channel_err:
-            await message.reply(channel_err)
-            return
+    if channel_err:
+        await message.reply(channel_err)
+        return
 
     if _is_admin_command(cmd):
         bot_id = getattr(getattr(bot, "user", None), "id", None)

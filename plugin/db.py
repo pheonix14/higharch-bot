@@ -1204,6 +1204,27 @@ def claim_first_rank_achievement(
         return cur.rowcount > 0 and first_id == str(discord_id)
 
 
+def reset_user_records() -> dict[str, int]:
+    """Delete all user, post, link, rank, shop, and period records while keeping guild config."""
+    tables = (
+        "user_shop_items",
+        "user_awarded_ranks",
+        "first_rank_achievements",
+        "build_club_links",
+        "rank_period_posts",
+        "posts",
+        "users",
+    )
+    deleted: dict[str, int] = {}
+    with _connect() as conn:
+        for table in tables:
+            cur = conn.execute(f"DELETE FROM {table}")
+            deleted[table] = int(cur.rowcount)
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'").fetchone():
+            conn.execute("DELETE FROM sqlite_sequence WHERE name = 'posts'")
+    return deleted
+
+
 def run(logger=None) -> None:
     """Entry point for db management plugin."""
     init_db()
